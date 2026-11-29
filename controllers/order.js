@@ -8808,6 +8808,38 @@ async function order_record_label_print(req, res) {
 }
 
 /**
+ * POST /api/order/reset-no-label-print
+ * Marks every "no label printed" order (courier assigned, print_times 0 or
+ * missing) of the company as printed once (print_times = 1).
+ */
+async function order_reset_no_label_print(req, res) {
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId || !mongoose.Types.ObjectId.isValid(String(companyId))) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "company_id is required",
+    });
+  }
+
+  // $set instead of $inc: $inc fails on null and these are all 0/missing anyway.
+  const result = await Order.collection.updateMany(
+    {
+      company_id: { $in: [new mongoose.Types.ObjectId(String(companyId)), String(companyId)] },
+      deletedAt: null,
+      ...buildNoLabelPrintFilter({ no_label_print: "1" }),
+    },
+    { $set: { print_times: 1 } },
+  );
+
+  return res.status(200).json({
+    success: true,
+    status: 200,
+    updated: Number(result?.modifiedCount) || 0,
+  });
+}
+
+/**
  * POST /api/order/mark-packed-by-scan
  * Body: { code } — courier tracking barcode or order number.
  * Adds the `packed` tag and sets packed_timestamp when it was not already packed.
@@ -9020,6 +9052,7 @@ module.exports = {
   order_confirm_by_whatsapp,
   order_update_address,
   order_record_label_print,
+  order_reset_no_label_print,
   order_validate_address,
   order_merge,
   order_delete,
