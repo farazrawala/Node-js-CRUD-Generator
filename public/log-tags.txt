@@ -93,6 +93,7 @@ sale
 sales
 sales_return
 save
+scan_failed
 shopify
 signup
 skipped
@@ -101,13 +102,15 @@ skipped_shopify
 skipped_woocommerce
 sms_message
 soft_delete
+status_changed
+status_unchanged
 stock
 stock_alert
 stock_recount
 stock_transfer
-sync_courier
 sync
 sync_category
+sync_courier
 sync_product
 test
 tracking
