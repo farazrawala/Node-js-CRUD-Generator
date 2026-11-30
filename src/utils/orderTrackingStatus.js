@@ -8,6 +8,18 @@ function buildTrackingStatusFilter(value) {
     .replace(/^\s*(?:shipment|shipper)\s*[-:–]\s*/i, "");
   if (!requestedStatus) return {};
 
+  // Leopard reports "Pickup Request Not Send" (sic); match Sent/Send in either field.
+  if (/^pickup[\s_-]*request[\s_-]*not[\s_-]*sen[dt]$/i.test(requestedStatus)) {
+    const pickupNotSent =
+      /^(?:(?:shipment|shipper)\s*[-:–]\s*)?pickup[\s_-]*request[\s_-]*not[\s_-]*sen[dt]$/i;
+    return {
+      $or: [
+        { tracking_status: pickupNotSent },
+        { exact_courier_status: pickupNotSent },
+      ],
+    };
+  }
+
   const isReturnInTransit = isReturnInTransitStatus(requestedStatus);
   const isInTransit =
     !isReturnInTransit && /^in[\s_-]*transit$/i.test(requestedStatus);

@@ -19,6 +19,15 @@ describe("order tracking status filter", () => {
     assert.equal(orderStatus.order_status.test("in_transit"), true);
   });
 
+  it("matches Pickup Request Not Send/Sent in tracking or exact courier status", () => {
+    const filter = buildTrackingStatusFilter("Pickup Request Not Sent");
+    const [tracking, exact] = filter.$or;
+    assert.equal(tracking.tracking_status.test("Pickup Request Not Send"), true);
+    assert.equal(tracking.tracking_status.test("PICKUP REQUEST NOT SENT"), true);
+    assert.equal(exact.exact_courier_status.test("Pickup Request Not Send"), true);
+    assert.equal(tracking.tracking_status.test("Pickup Request Sent"), false);
+  });
+
   it("matches Flagship shipper advise portal codes and live scans", () => {
     const filter = buildTrackingStatusFilter("Shipper Advise Requested");
 
