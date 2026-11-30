@@ -103,11 +103,11 @@ class FlagshipCourier extends BaseCourier {
     const httpStatus = Number(res?.status) || 0;
 
     if (data && typeof data === "object") {
-      const fieldErrors = data.field_errors || data.errors;
+      const fieldErrors = data.field_errors || data.errors || data;
       if (fieldErrors && typeof fieldErrors === "object") {
-        const parts = Object.entries(fieldErrors).map(
-          ([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`,
-        );
+        const parts = Object.entries(fieldErrors)
+          .filter(([, v]) => Array.isArray(v) || typeof v === "string")
+          .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`);
         if (parts.length) return parts.join("; ");
       }
       const msg =
@@ -116,8 +116,9 @@ class FlagshipCourier extends BaseCourier {
         data.reason ||
         data.detail ||
         data.statusMessage ||
+        data.non_field_errors ||
         null;
-      if (msg) return String(msg);
+      if (msg) return Array.isArray(msg) ? msg.join(", ") : String(msg);
     }
 
     if (typeof data === "string" && data.trim()) {
