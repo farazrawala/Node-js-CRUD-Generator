@@ -1679,12 +1679,13 @@ async function persistOrderTracking(shipment, result) {
     if (result?.status && result.status !== UNIFIED_STATUSES.BOOKED) {
       pullTags.push("packed");
     }
-    const statusForTag = update.order_status || currentStatus;
     const trackingForTag = nextTrackingStatus || previousTrackingStatus;
+    const exactForTag =
+      update.exact_courier_status || order?.exact_courier_status || "";
     const critical =
       typeof Order.shouldMarkCritical === "function" &&
       Order.shouldMarkCritical({
-        order_status: statusForTag,
+        exact_courier_status: exactForTag,
         tracking_status: trackingForTag,
         courier_tracking_number:
           trackingNumber || order?.courier_tracking_number || "",

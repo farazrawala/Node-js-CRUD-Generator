@@ -1,0 +1,55 @@
+Critical tag
+
+The critical tag is an order tag. It is added and removed automatically.
+It is not typed in by hand during a status change.
+The check is Order.shouldMarkCritical in models/order.js.
+
+When the tag is on
+
+Both must be true:
+
+1. The order has a live tracking number (courier_tracking_number or tracking_number).
+2. Either tracking_status contains "cancel", or exact_courier_status is a return, pending, or cancelled courier status.
+   Examples: return, returned, pending, cancelled, canceled,
+   RETURN_IN_TRANSIT, RETURN_RECEIVED, Ready for Return, Being Return.
+
+The check uses exact_courier_status, not order_status.
+Spaces and hyphens count as underscores.
+A label counts when it contains return, pending, or cancel.
+pending_payment is not stored in this field.
+
+If any check fails, the tag is removed.
+
+Where it runs
+
+- Order status update (order_update_status). Uses the order's saved exact_courier_status, not the new order_status.
+- Courier tracking fetch (persistOrderTracking), after a Flaship, Leopard, TCS, Trax, or PostEx scan. Uses the exact_courier_status about to be saved.
+Recalculate the tag
+
+POST /api/order/sync-critical-tag
+  Rechecks every order that is not deleted.
+  Body is empty.
+
+POST /api/order/sync-critical-tag/:id
+  Rechecks one order.
+
+POST /api/order/sync-critical-tag
+  Body: { "order_ids": ["<order id>", "<order id>"] }
+  ids is accepted in place of order_ids.
+
+Bearer token is required.
+Response: success, scope (all or selected), checked, marked, unmarked.
+A selected run also returns orders[] with order_id, order_no, critical, and action (marked, unmarked, unchanged).
+
+A scan that does not change the booking status still re-checks the tag.
+
+Examples
+
+Tracking number empty, exact status RETURN_IN_TRANSIT -> tag off
+CN present, exact status DELIVERED                     -> tag off
+CN present, exact status RETURN_IN_TRANSIT             -> tag on
+CN present, exact status Ready for Return              -> tag on
+CN present, exact status Being Return                  -> tag on
+CN present, exact status pending                       -> tag on
+CN present, tracking status contains cancel            -> tag on
+CN present, exact status Assign to Courier             -> tag off

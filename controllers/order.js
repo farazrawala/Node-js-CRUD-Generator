@@ -8986,7 +8986,7 @@ async function order_sync_critical_tag(req, res) {
   };
 
   const cursor = Order.find(filter)
-    .select("order_no order_status tracking_status courier_tracking_number tags")
+    .select("order_no order_status tracking_status courier_tracking_number tracking_number exact_courier_status tags")
     .lean()
     .cursor();
 

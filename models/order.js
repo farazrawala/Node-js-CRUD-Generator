@@ -1129,20 +1129,32 @@ MODEL.isCriticalStatus = function isCriticalStatus(value) {
   return CRITICAL_STATUS_KEYS.has(key);
 };
 
-/** Critical only when a live tracking id exists and status is return, pending, or cancelled. */
+/**
+ * Courier's own status (exact_courier_status).
+ * Flagship stores RETURN_IN_TRANSIT / CANCELLED, not the POS order_status.
+ */
+MODEL.isCriticalExactCourierStatus = function isCriticalExactCourierStatus(value) {
+  const key = String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  if (!key) return false;
+  if (CRITICAL_STATUS_KEYS.has(key)) return true;
+  if (key.includes("return") || key.includes("pending") || key.includes("cancel")) {
+    return true;
+  }
+  return false;
+};
+
+/** Critical only when a live tracking id exists and exact_courier_status is return, pending, or cancelled. */
 MODEL.shouldMarkCritical = function shouldMarkCritical(order) {
   const trackingId = String(
     order?.courier_tracking_number || order?.tracking_number || "",
   ).trim();
   if (!trackingId) return false;
-  // A cancelled CN is still stored ("Cancelled" or "Shipment - Cancelled"),
-  // and the list shows Add tracking. It is not a live shipment.
   const trackingText = String(order?.tracking_status || "").trim().toLowerCase();
-  if (/cancel/.test(trackingText)) return false;
-  return (
-    MODEL.isCriticalStatus(order?.order_status) ||
-    MODEL.isCriticalStatus(order?.tracking_status)
-  );
+  if (/cancel/.test(trackingText)) return true;
+  return MODEL.isCriticalExactCourierStatus(order?.exact_courier_status);
 };
 
 /**
