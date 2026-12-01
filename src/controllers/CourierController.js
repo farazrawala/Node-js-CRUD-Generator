@@ -240,6 +240,25 @@ async function getTrackingByOrder(req, res) {
 /**
  * GET /courier/advice/check?tracking_number=&order_id=
  */
+async function listShipperAdvice(req, res) {
+  try {
+    const result = await CourierService.listShipperAdvice({
+      companyId: companyIdFromReq(req),
+      trackingNumber: req.query?.tracking_number || req.query?.trackingNumber,
+      orderId: req.query?.order_id || req.query?.orderId,
+      start: req.query?.start,
+      length: req.query?.length,
+    });
+    return res.status(200).json(result);
+  } catch (err) {
+    await logControllerError(req, err.message, {
+      action: "COURIER SHIPPER ADVICE LIST",
+      tags: ["courier", "advice", "error"],
+    });
+    return sendError(res, err);
+  }
+}
+
 async function checkShipperAdvice(req, res) {
   try {
     const result = await CourierService.checkShipperAdvice({
@@ -522,6 +541,7 @@ module.exports = {
   getTrackingByOrder,
   syncTrackingBulk,
   checkShipperAdvice,
+  listShipperAdvice,
   submitShipperAdvice,
   cancelShipment,
   printLabel,

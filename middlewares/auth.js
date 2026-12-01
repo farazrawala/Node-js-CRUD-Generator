@@ -170,6 +170,9 @@ async function checkHeaderAuthentication(req, res, next) {
     /^\/pos_admin\/api\/order\/sync-critical-tag\/.*/,
     /^\/courier\/tracking\/.+/, // public courier tracking by number (no auth)
     /^\/api\/courier\/tracking\/.+/, // public courier tracking by number (no auth)
+    "/courier/advice/list",
+    "/api/courier/advice/list",
+    "/pos_admin/api/courier/advice/list",
     /^\/purchase_order\/public-get-purchase-order\/.*/, // public PO view (no auth)
     /^\/api\/purchase_order\/public-get-purchase-order\/.*/, // public PO view (no auth)
     /^\/transaction\/public-get-user-ledger\/.*/, // public user ledger view (no auth)

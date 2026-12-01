@@ -1118,6 +1118,54 @@ async function flagshipDriverForShipment(shipment) {
   return driver;
 }
 
+async function listShipperAdvice(options = {}) {
+  const cn = String(options.trackingNumber || "").trim();
+  const oid = String(options.orderId || "").trim();
+  let companyId = options.companyId || null;
+  let shipment = null;
+  if (cn || oid) {
+    shipment = await findShipmentForAdvice({
+      trackingNumber: cn,
+      orderId: oid,
+      companyId,
+    });
+    companyId = shipment.company_id;
+  }
+  if (!companyId) {
+    throw new CourierError("Company or a tracking number is required", {
+      code: "VALIDATION",
+      httpStatus: 400,
+    });
+  }
+  const Company = mongoose.model("company");
+  const company = await Company.findById(companyId).lean();
+  if (!company) {
+    throw new CourierError("Company not found", {
+      code: "COMPANY_NOT_FOUND",
+      httpStatus: 400,
+    });
+  }
+  const { driver } = await resolveDriver(company, "leopard");
+  if (typeof driver.listShipperAdvices !== "function") {
+    throw new CourierError("Shipper advice list is only available for Leopard", {
+      code: "ADVICE_UNSUPPORTED",
+      httpStatus: 400,
+    });
+  }
+  const listed = await driver.listShipperAdvices({
+    trackingNumber: cn || shipment?.tracking_number,
+    start: options.start,
+    length: options.length,
+  });
+  return {
+    success: true,
+    tracking_number: cn || shipment?.tracking_number || null,
+    order_id: shipment?.order_id || null,
+    total: listed.total,
+    data: listed.rows,
+  };
+}
+
 async function checkShipperAdvice(options = {}) {
   const shipment = await findShipmentForAdvice(options);
   const driver = await flagshipDriverForShipment(shipment);
@@ -2689,6 +2737,7 @@ module.exports = {
   getTrackingByTrackingNumber,
   syncTrackingBulk,
   checkShipperAdvice,
+  listShipperAdvice,
   submitShipperAdvice,
   cancelShipment,
   printLabel,

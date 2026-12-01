@@ -16,6 +16,7 @@ router.post("/create-bulk", CourierController.createShipmentsBulk);
 router.post("/create/:orderId", CourierController.createShipment);
 
 /** Public: any booked tracking / courier id, no Authorization header. */
+router.get("/advice/list", CourierController.listShipperAdvice);
 router.get("/advice/check", CourierController.checkShipperAdvice);
 router.post("/advice", CourierController.submitShipperAdvice);
 

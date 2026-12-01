@@ -325,22 +325,53 @@ class LeopardCourier extends BaseCourier {
    * shipperAdviceList is separate from trackBookedPacket.
    * A row with an empty shipper_advice_status means Leopard is waiting for RA or RT.
    */
+  async listShipperAdvices({ trackingNumber, start = 0, length = 50 } = {}) {
+    const cn = String(trackingNumber || "").trim();
+    const body = {
+      ...this.credentialsPayload(),
+      start: Number(start) || 0,
+      length: Math.min(100, Math.max(1, Number(length) || 50)),
+    };
+    if (cn) {
+      body.Cn_number = cn;
+      body.cn_number = cn;
+    }
+    const res = await httpRequest(this.endpoint("shipperAdviceList/format/json/"), {
+      method: "POST",
+      provider: this.providerName,
+      timeoutMs: 20_000,
+      body,
+    });
+    const failed =
+      res.status >= 400 ||
+      (res.data && String(res.data.error ?? "0") !== "0" && String(res.data.status) !== "1");
+    if (failed) {
+      throw fromProviderMessage(
+        res.data?.error || res.data?.message || "Leopard shipper advice list failed",
+        {
+          provider: this.providerName,
+          details: { httpStatus: res.status, response: res.data },
+          httpStatus: res.status >= 400 ? res.status : 502,
+        },
+      );
+    }
+    const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+    return {
+      total: Number(res.data?.totalrecords ?? rows.length) || rows.length,
+      rows,
+    };
+  }
+
   async lookupShipperAdvice(trackingNo) {
     const cn = String(trackingNo || "").trim();
     if (!cn) return null;
     try {
-      const res = await httpRequest(this.endpoint("shipperAdviceList/format/json/"), {
-        method: "POST",
-        provider: this.providerName,
-        timeoutMs: 12_000,
-        body: {
-          ...this.credentialsPayload(),
-          Cn_number: cn,
-          start: 0,
-          length: 5,
-        },
+      const listed = await this.listShipperAdvices({
+        trackingNumber: cn,
+        start: 0,
+        length: 5,
       });
-      const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+      const rows = listed.rows;
       const row =
         rows.find((item) => String(item?.cn_number || "").trim() === cn) ||
         rows[0] ||
