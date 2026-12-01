@@ -305,6 +305,8 @@ class LeopardCourier extends BaseCourier {
     // The website "Current Status" is the newest Tracking_Detail row.
     const liveStatus = latest.description || packet.booked_packet_status || null;
 
+    const advice = await this.lookupShipperAdvice(trackingNo);
+
     return {
       trackingNumber: String(trackingNo),
       status,
@@ -312,7 +314,52 @@ class LeopardCourier extends BaseCourier {
       lastStatus: liveStatus,
       events,
       raw: res.data,
+      shipper_advice_status: advice?.shipper_advice_status ?? null,
+      shipper_advice_id: advice?.id ?? null,
+      shipper_remarks: advice?.shipper_remarks ?? null,
+      shipper_advice_reason: advice?.reason ?? null,
     };
+  }
+
+  /**
+   * shipperAdviceList is separate from trackBookedPacket.
+   * A row with an empty shipper_advice_status means Leopard is waiting for RA or RT.
+   */
+  async lookupShipperAdvice(trackingNo) {
+    const cn = String(trackingNo || "").trim();
+    if (!cn) return null;
+    try {
+      const res = await httpRequest(this.endpoint("shipperAdviceList/format/json/"), {
+        method: "POST",
+        provider: this.providerName,
+        timeoutMs: 12_000,
+        body: {
+          ...this.credentialsPayload(),
+          Cn_number: cn,
+          start: 0,
+          length: 5,
+        },
+      });
+      const rows = Array.isArray(res.data?.data) ? res.data.data : [];
+      const row =
+        rows.find((item) => String(item?.cn_number || "").trim() === cn) ||
+        rows[0] ||
+        null;
+      if (!row) return null;
+      return {
+        id: row.id ?? null,
+        shipper_advice_status: row.shipper_advice_status ?? "",
+        shipper_remarks: row.shipper_remarks ?? "",
+        reason: row.reason ?? "",
+      };
+    } catch (err) {
+      courierLogger.apiError({
+        event: "leopard_shipper_advice_lookup_failed",
+        trackingNumber: cn,
+        error: err.message,
+      });
+      return null;
+    }
   }
 
   async printLabel(shipment) {
