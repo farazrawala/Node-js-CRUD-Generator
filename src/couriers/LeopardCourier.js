@@ -393,6 +393,98 @@ class LeopardCourier extends BaseCourier {
     }
   }
 
+  /**
+   * A pending Leopard row has an empty shipper_advice_status.
+   * Same idea as Flaship advice/check: eligible until RA or RT is sent.
+   */
+  async checkShipperAdvice(trackingNumber) {
+    const row = await this.lookupShipperAdvice(trackingNumber);
+    if (!row) {
+      return {
+        eligible: false,
+        message: "Leopard has no shipper advice request for this shipment.",
+      };
+    }
+    const status = String(row.shipper_advice_status || "").trim().toUpperCase();
+    const open = !status;
+    return {
+      eligible: open,
+      message: open
+        ? "Leopard is waiting for a reattempt (RA) or a return (RT)."
+        : `Advice already sent (${status}).`,
+      shipper_advice_status: status,
+      shipper_advice_id: row.id,
+      courier_reason: row.reason || "",
+      reason: row.reason || "",
+    };
+  }
+
+  /**
+   * POST updateShipperAdvice. Docs allow shipper_advice_status RA or RT.
+   * RA = reattempt, RT = return.
+   */
+  async submitShipperAdvice(input = {}) {
+    const cn = String(input.tracking_number || input.trackingNumber || "").trim();
+    const action = String(input.status || "").trim().toUpperCase();
+    const leopardStatus = action === "RETURN" ? "RT" : action === "REATTEMPT" ? "RA" : "";
+    if (!cn) {
+      throw fromProviderMessage("Tracking number is required", {
+        provider: this.providerName,
+        httpStatus: 400,
+      });
+    }
+    if (!leopardStatus) {
+      throw fromProviderMessage("status must be RETURN or REATTEMPT", {
+        provider: this.providerName,
+        httpStatus: 400,
+      });
+    }
+    const row = await this.lookupShipperAdvice(cn);
+    const adviceId = row?.id;
+    if (adviceId == null || adviceId === "") {
+      throw fromProviderMessage("Leopard advice id was not found for this CN", {
+        provider: this.providerName,
+        httpStatus: 400,
+      });
+    }
+    const body = {
+      ...this.credentialsPayload(),
+      data: [
+        {
+          id: adviceId,
+          cn_number: cn,
+          shipper_advice_status: leopardStatus,
+          shipper_remarks: String(input.remarks || "").trim(),
+        },
+      ],
+    };
+    const url = this.endpoint("updateShipperAdvice/format/json/");
+    const res = await httpRequest(url, {
+      method: "POST",
+      provider: this.providerName,
+      timeoutMs: 20_000,
+      body,
+    });
+    const failed =
+      res.status >= 400 ||
+      (res.data && String(res.data.error ?? "0") !== "0" && String(res.data.status) !== "1");
+    if (failed) {
+      throw fromProviderMessage(
+        res.data?.error || res.data?.message || "Leopard shipper advice update failed",
+        {
+          provider: this.providerName,
+          details: { httpStatus: res.status, url, response: res.data },
+          httpStatus: res.status >= 400 ? res.status : 502,
+        },
+      );
+    }
+    return {
+      ...(res.data || {}),
+      shipper_advice_status: leopardStatus,
+      live_courier_status: leopardStatus === "RT" ? "Return" : "Reattempt",
+    };
+  }
+
   async printLabel(shipment) {
     // Leopard does not expose a universal label URL in all accounts;
     // return a portal deep-link style placeholder from settings when available.

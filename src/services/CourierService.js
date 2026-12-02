@@ -1223,9 +1223,33 @@ async function listShipperAdvice(options = {}) {
   };
 }
 
+function isLeopardCourier(shipment) {
+  return /leopard|lcs/i.test(String(shipment?.courier || ""));
+}
+
+async function adviceDriverForShipment(shipment) {
+  if (!isLeopardCourier(shipment)) return flagshipDriverForShipment(shipment);
+  const Company = mongoose.model("company");
+  const company = await Company.findById(shipment.company_id).lean();
+  if (!company) {
+    throw new CourierError("Company not found for shipment", {
+      code: "COMPANY_NOT_FOUND",
+      httpStatus: 400,
+    });
+  }
+  const { driver } = await resolveDriver(company, "leopard");
+  if (typeof driver.checkShipperAdvice !== "function") {
+    throw new CourierError("Shipper advice is not available on this Leopard integration", {
+      code: "ADVICE_UNSUPPORTED",
+      httpStatus: 400,
+    });
+  }
+  return driver;
+}
+
 async function checkShipperAdvice(options = {}) {
   const shipment = await findShipmentForAdvice(options);
-  const driver = await flagshipDriverForShipment(shipment);
+  const driver = await adviceDriverForShipment(shipment);
   const result = await driver.checkShipperAdvice(shipment.tracking_number);
   return {
     success: true,
@@ -1237,7 +1261,7 @@ async function checkShipperAdvice(options = {}) {
 
 async function submitShipperAdvice(options = {}) {
   const shipment = await findShipmentForAdvice(options);
-  const driver = await flagshipDriverForShipment(shipment);
+  const driver = await adviceDriverForShipment(shipment);
   const result = await driver.submitShipperAdvice({
     tracking_number: shipment.tracking_number,
     status: options.status,
@@ -1645,12 +1669,8 @@ function pickExactCourierStatus(result) {
 }
 
 function hasShipperAdvice(result) {
-  return [
-    result?.shipper_advice_id,
-    result?.shipper_advice_status,
-    result?.shipper_remarks,
-    result?.shipper_advice_reason,
-  ].some((value) => String(value ?? "").trim());
+  const id = result?.shipper_advice_id;
+  return id != null && String(id).trim() !== "";
 }
 
 /**
