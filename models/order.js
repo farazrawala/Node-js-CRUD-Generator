@@ -583,6 +583,22 @@ const modelSchema = new mongoose.Schema(
       default: [],
       field_name: "Tracking History",
     },
+    /**
+     * Each time staff submit shipper advice (reattempt or return).
+     * count is 1 for the first submission on this order.
+     */
+    shipper_advice_history: {
+      type: [
+        {
+          count: { type: Number, default: 1 },
+          remarks: { type: String, default: "" },
+          status: { type: String, default: "" },
+          created_at: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+      field_name: "Shipper Advice History",
+    },
 
     tags: {
       type: [String],

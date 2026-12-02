@@ -1280,13 +1280,40 @@ async function submitShipperAdvice(options = {}) {
       removeShipperAdviseTag: true,
     });
   }
+  const adviceStatus = String(options.status || "").trim().toUpperCase();
+  const adviceEntry = await recordShipperAdviceHistory(shipment, {
+    status: adviceStatus,
+    remarks: options.remarks,
+  });
   return {
     success: true,
     tracking_number: shipment.tracking_number,
     order_id: shipment.order_id,
-    status: String(options.status || "").trim().toUpperCase(),
+    status: adviceStatus,
+    shipper_advice_history: adviceEntry,
     ...result,
   };
+}
+
+async function recordShipperAdviceHistory(shipment, { status, remarks } = {}) {
+  if (!shipment?.order_id) return null;
+  const Order = mongoose.model("order");
+  const order = await Order.findById(shipment.order_id)
+    .select("shipper_advice_history")
+    .lean();
+  const previous = Array.isArray(order?.shipper_advice_history)
+    ? order.shipper_advice_history
+    : [];
+  const entry = {
+    count: previous.length + 1,
+    remarks: String(remarks || "").trim(),
+    status: String(status || "").trim().toUpperCase(),
+    created_at: new Date(),
+  };
+  await Order.findByIdAndUpdate(shipment.order_id, {
+    $push: { shipper_advice_history: entry },
+  });
+  return entry;
 }
 
 function isCourierInputError(...parts) {
