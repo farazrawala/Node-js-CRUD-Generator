@@ -1644,6 +1644,15 @@ function pickExactCourierStatus(result) {
   return String(result?.status || "").trim();
 }
 
+function hasShipperAdvice(result) {
+  return [
+    result?.shipper_advice_id,
+    result?.shipper_advice_status,
+    result?.shipper_remarks,
+    result?.shipper_advice_reason,
+  ].some((value) => String(value ?? "").trim());
+}
+
 /**
  * Persist courier last status + full tracking payload onto the order.
  * `tracking_status` is the latest provider status (e.g. PostEx "Out For Delivery").
@@ -1816,9 +1825,12 @@ async function persistOrderTracking(shipment, result) {
     }
     // $addToSet and $pullAll cannot both target `tags` in one update.
     await Order.findByIdAndUpdate(shipment.order_id, orderUpdateOp);
-    if (critical) {
+    const addTags = [];
+    if (critical) addTags.push("critical");
+    if (hasShipperAdvice(result)) addTags.push("shipper_advise");
+    if (addTags.length) {
       await Order.findByIdAndUpdate(shipment.order_id, {
-        $addToSet: { tags: "critical" },
+        $addToSet: { tags: { $each: addTags } },
       });
     }
   } catch (err) {
