@@ -1276,6 +1276,8 @@ async function submitShipperAdvice(options = {}) {
       lastStatus: liveStatus,
       status: liveStatus,
       raw: { live_courier_status: result.live_courier_status || liveStatus },
+      keepCriticalTag: true,
+      removeShipperAdviseTag: true,
     });
   }
   return {
@@ -1828,7 +1830,8 @@ async function persistOrderTracking(shipment, result) {
         courier_tracking_number:
           trackingNumber || order?.courier_tracking_number || "",
       });
-    if (!critical) pullTags.push("critical");
+    if (!critical && !result?.keepCriticalTag) pullTags.push("critical");
+    if (result?.removeShipperAdviseTag) pullTags.push("shipper_advise");
     let trackingHistory = courierTrackingDetailRows(result);
     if (!trackingHistory.length) {
       trackingHistory = liveTrackingHistory(result).map((row) => ({
@@ -1847,7 +1850,9 @@ async function persistOrderTracking(shipment, result) {
     await Order.findByIdAndUpdate(shipment.order_id, orderUpdateOp);
     const addTags = [];
     if (critical) addTags.push("critical");
-    if (hasShipperAdvice(result)) addTags.push("shipper_advise");
+    if (hasShipperAdvice(result) && !result?.removeShipperAdviseTag) {
+      addTags.push("shipper_advise");
+    }
     if (addTags.length) {
       await Order.findByIdAndUpdate(shipment.order_id, {
         $addToSet: { tags: { $each: addTags } },
