@@ -1456,6 +1456,9 @@ async function refreshTrackingForShipment(shipment, options = {}) {
     shipper_advice_id: result.shipper_advice_id ?? null,
     shipper_remarks: result.shipper_remarks ?? null,
     shipper_advice_reason: result.shipper_advice_reason ?? null,
+    shipper_advice_history: Array.isArray(beforeOrder?.shipper_advice_history)
+      ? beforeOrder.shipper_advice_history
+      : [],
     order_status: orderTracking?.order_status || null,
     order_status_change: orderTracking?.order_status_change || null,
     tracking_status_change: orderTracking?.tracking_status_change || null,
