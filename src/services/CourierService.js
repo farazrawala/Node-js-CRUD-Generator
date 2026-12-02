@@ -1814,6 +1814,9 @@ async function persistOrderTracking(shipment, result) {
   }
 
   const trackingStatusChanged = Boolean(previousTrackingStatus && update.tracking_status);
+  if (update.exact_courier_status || update.tracking_status || update.order_status) {
+    update.last_courier_activity = new Date();
+  }
 
   if (!Object.keys(update).length) {
     return {
@@ -1830,6 +1833,9 @@ async function persistOrderTracking(shipment, result) {
     }
     if (update.last_tracking_activity_sync) {
       statusSet.last_tracking_activity_sync = update.last_tracking_activity_sync;
+    }
+    if (update.last_courier_activity) {
+      statusSet.last_courier_activity = update.last_courier_activity;
     }
     if (update.tracking_status) statusSet.tracking_status = update.tracking_status;
     if (update.last_tracking_sync) statusSet.last_tracking_sync = update.last_tracking_sync;

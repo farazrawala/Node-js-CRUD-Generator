@@ -574,6 +574,15 @@ const modelSchema = new mongoose.Schema(
       field_name: "Last Tracking Activity Sync",
     },
     /**
+     * Set when a live courier scan brings a new tracking_status, order_status,
+     * or exact_courier_status.
+     */
+    last_courier_activity: {
+      type: Date,
+      default: null,
+      field_name: "Last Courier Activity",
+    },
+    /**
      * Full courier tracking-detail rows from the latest scan
      * (Leopard "Tracking Detail", TCS checkpoints, PostEx trackDetail, …).
      * Keys stay as the courier sent them.
