@@ -406,7 +406,8 @@ class LeopardCourier extends BaseCourier {
       };
     }
     const status = String(row.shipper_advice_status || "").trim().toUpperCase();
-    const open = !status;
+    // Blank or PI means the portal still shows "Shipper advise is pending".
+    const open = !status || status === "PI";
     return {
       eligible: open,
       message: open
