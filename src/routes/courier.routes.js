@@ -20,6 +20,7 @@ router.get("/advice/list", CourierController.listShipperAdvice);
 router.get("/advice/check", CourierController.checkShipperAdvice);
 router.post("/advice", CourierController.submitShipperAdvice);
 
+router.get("/tracking/live/:trackingNo", CourierController.getLiveTracking);
 router.post("/tracking/bulk", CourierController.syncTrackingBulk);
 router.get("/tracking/:trackingNo", CourierController.getTrackingByNumber);
 router.get("/order/:orderId/tracking", CourierController.getTrackingByOrder);

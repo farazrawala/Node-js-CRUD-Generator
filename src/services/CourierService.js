@@ -928,6 +928,63 @@ async function getTrackingByTrackingNumber(trackingNumber, options = {}) {
   return refreshTrackingForShipment(shipment, options);
 }
 
+/**
+ * Live courier tracking with no saved shipment or order.
+ * Caller must name the courier so the company credentials can be used.
+ */
+async function getCourierTrackingDirect(trackingNumber, options = {}) {
+  const cn = String(trackingNumber || "").trim();
+  const provider = String(options.provider || "").trim();
+  if (!cn) {
+    throw new CourierError("Tracking number is required", {
+      code: "VALIDATION_ERROR",
+      httpStatus: 400,
+    });
+  }
+  if (!options.companyId) {
+    throw new CourierError("Authenticated company context is required", {
+      code: "COMPANY_NOT_FOUND",
+      httpStatus: 401,
+    });
+  }
+  if (!provider) {
+    throw new CourierError("courier is required when the tracking number is not on an order", {
+      code: "VALIDATION_ERROR",
+      httpStatus: 400,
+    });
+  }
+
+  const Company = mongoose.model("company");
+  const company = await Company.findById(options.companyId).lean();
+  if (!company) {
+    throw new CourierError("Company not found", {
+      code: "COMPANY_NOT_FOUND",
+      httpStatus: 400,
+    });
+  }
+
+  const { driver, providerKey } = await resolveDriver(
+    company,
+    provider,
+    options.courierId || null,
+  );
+  const result = await driver.getTracking(cn);
+  const history = liveTrackingHistory(result);
+  return {
+    success: true,
+    saved_order: false,
+    tracking_number: cn,
+    courier: providerKey,
+    status: result?.status || null,
+    status_code: result?.statusCode || null,
+    tracking_status: result?.lastStatus || result?.statusCode || result?.status || null,
+    exact_courier_status: pickExactCourierStatus(result) || null,
+    tracking: history,
+    history,
+    tracking_details: result?.raw ?? null,
+  };
+}
+
 const BULK_TRACKING_LIMIT = 25;
 
 /**
@@ -2735,6 +2792,7 @@ module.exports = {
   createShipmentsBulk,
   getTracking,
   getTrackingByTrackingNumber,
+  getCourierTrackingDirect,
   syncTrackingBulk,
   checkShipperAdvice,
   listShipperAdvice,

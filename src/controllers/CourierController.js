@@ -174,6 +174,28 @@ async function createShipment(req, res) {
 }
 
 /**
+ * GET /courier/tracking/live/:trackingNo?courier=leopard
+ * Calls the courier even when the CN is not booked on an order.
+ * Does not write the order.
+ */
+async function getLiveTracking(req, res) {
+  try {
+    const result = await CourierService.getCourierTrackingDirect(req.params.trackingNo, {
+      companyId: companyIdFromReq(req),
+      provider: req.query?.courier || req.query?.provider,
+      courierId: req.query?.courier_id || req.query?.courierId || null,
+    });
+    return res.status(200).json(result);
+  } catch (err) {
+    await logControllerError(req, err.message, {
+      action: "COURIER LIVE TRACKING",
+      tags: ["courier", "tracking", "live", "error"],
+    });
+    return sendError(res, err);
+  }
+}
+
+/**
  * GET /courier/tracking/:trackingNo
  * Public — no Authorization header. Looks up the consignment across companies.
  */
@@ -538,6 +560,7 @@ module.exports = {
   createShipment,
   createShipmentsBulk,
   getTrackingByNumber,
+  getLiveTracking,
   getTrackingByOrder,
   syncTrackingBulk,
   checkShipperAdvice,
