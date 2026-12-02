@@ -1,9 +1,10 @@
 name: Deploy Leatherhub (FTP)
 
 on:
-  push:
-    branches:
-      - main
+  workflow_run:
+    workflows: ["Deploy to cPanel via FTP"]
+    types:
+      - completed
   workflow_dispatch:
 
 concurrency:
@@ -12,11 +13,14 @@ concurrency:
 
 jobs:
   deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Sync application files to Leatherhub
         uses: SamKirkland/FTP-Deploy-Action@4.3.3
