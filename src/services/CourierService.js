@@ -1832,6 +1832,13 @@ async function persistOrderTracking(shipment, result) {
       });
     if (!critical && !result?.keepCriticalTag) pullTags.push("critical");
     if (result?.removeShipperAdviseTag) pullTags.push("shipper_advise");
+    else if (
+      result &&
+      Object.prototype.hasOwnProperty.call(result, "shipper_advice_id") &&
+      !hasShipperAdvice(result)
+    ) {
+      pullTags.push("shipper_advise");
+    }
     let trackingHistory = courierTrackingDetailRows(result);
     if (!trackingHistory.length) {
       trackingHistory = liveTrackingHistory(result).map((row) => ({
