@@ -6,14 +6,9 @@ function isLiveEnvironment() {
   const appEnv = String(process.env.APP_ENV || "")
     .trim()
     .toLowerCase();
-  const nodeEnv = String(process.env.NODE_ENV || "")
-    .trim()
-    .toLowerCase();
-  return (
-    appEnv === "live" ||
-    appEnv === "production" ||
-    nodeEnv === "production"
-  );
+  // NODE_ENV=production on a local machine must still use the local test database.
+  // Live Atlas is only used when APP_ENV is explicitly live or production.
+  return appEnv === "live" || appEnv === "production";
 }
 
 /**
