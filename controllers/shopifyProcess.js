@@ -4241,10 +4241,24 @@ async function importShopifyOrderToPos(remoteOrder, orderCtx) {
         "courier_tracking_number order_status order_website_status",
       )
       .lean();
+    const afterCn = String(refreshed?.courier_tracking_number || "").trim();
     const trackingOrStatusChanged =
-      String(refreshed?.courier_tracking_number || "").trim() !== beforeCn ||
+      afterCn !== beforeCn ||
       String(refreshed?.order_status || "").trim() !== beforeStatus ||
       String(refreshed?.order_website_status || "").trim() !== beforeWebsite;
+    const remoteTracking = extractShopifyFulfillmentTracking(remoteOrder);
+    const trackingNote =
+      afterCn && afterCn !== beforeCn
+        ? `tracking updated to ${afterCn}`
+        : afterCn
+          ? "tracking not updated"
+          : remoteTracking?.tracking_number
+            ? "tracking not updated"
+            : "tracking not found on Shopify";
+    if (!Array.isArray(stats.tracking_notes)) stats.tracking_notes = [];
+    stats.tracking_notes.push(
+      `shopify #${remoteOrder?.order_number || remoteId}: ${trackingNote}`,
+    );
 
     const backfill = await backfillPosOrderLinesIfEmpty(
       existing,
@@ -4266,9 +4280,7 @@ async function importShopifyOrderToPos(remoteOrder, orderCtx) {
         order_number: remoteOrder?.order_number,
         reason: "already_imported",
         detail:
-          existing.order_no ?
-            `POS ${existing.order_no}`
-          : `POS order ${existing._id}`,
+          `${existing.order_no ? `POS ${existing.order_no}` : `POS order ${existing._id}`}; ${trackingNote}`,
       },
       logCtx,
     );
@@ -4597,6 +4609,7 @@ async function pull_order(req, res, process) {
           lines_inserted,
           lines_skipped,
           skipped_orders,
+          tracking_notes: stats.tracking_notes,
           isComplete: true,
           page: 1,
         });
@@ -4672,6 +4685,7 @@ async function pull_order(req, res, process) {
         lines_inserted,
         lines_skipped,
         skipped_orders,
+        tracking_notes: stats.tracking_notes,
         isComplete,
         page: page + 1,
       });

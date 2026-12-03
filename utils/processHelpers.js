@@ -2520,6 +2520,7 @@ function formatPullOrderBatchRemarks({
   lines_inserted,
   lines_skipped,
   skipped_orders = [],
+  tracking_notes = [],
   isComplete,
   page,
 }) {
@@ -2528,12 +2529,16 @@ function formatPullOrderBatchRemarks({
       `Order pull completed: batch fetched ${fetched}, updated ${updated}, inserted ${inserted}, skipped ${skipped}, lines inserted ${lines_inserted}, lines skipped ${lines_skipped}.`
     : `Pull batch: fetched ${fetched}, updated ${updated}, inserted ${inserted}, skipped ${skipped}, lines inserted ${lines_inserted}, lines skipped ${lines_skipped}. Call execute-process again for page ${page + 1}.`;
 
+  const trackingLine = Array.isArray(tracking_notes) && tracking_notes.length
+    ? ` Tracking: ${tracking_notes.join(" | ")}.`
+    : "";
+
   if (!skipped_orders.length) {
-    return summary;
+    return `${summary}${trackingLine}`;
   }
 
   const reasons = skipped_orders.map(humanizeOrderSkipReason).join(" | ");
-  return `${summary} Skip reasons: ${reasons}`;
+  return `${summary} Skip reasons: ${reasons}${trackingLine}`;
 }
 
 async function finishPullOrderBatch(req, res, process, batchResult) {
