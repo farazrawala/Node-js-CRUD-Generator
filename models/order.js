@@ -169,6 +169,7 @@ const ORDER_WEBSITE_STATUS_VALUES = [
   // Existing / POS display
   "pending",
   "confirmed",
+  "packed",
   "shipped",
   "delivered",
   "cancelled",
@@ -202,7 +203,7 @@ const POS_TO_WEBSITE_STATUS = Object.freeze({
   confirmed: "confirmed",
   processing: "processing",
   active: "processing",
-  packed: "shipped",
+  packed: "packed",
   in_transit: "shipped",
   delivered: "delivered",
   completed: "completed",

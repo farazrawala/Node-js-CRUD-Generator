@@ -7362,7 +7362,7 @@ const POS_TO_WEBSITE_STATUS_FALLBACK = Object.freeze({
   confirmed: "confirmed",
   processing: "processing",
   active: "processing",
-  packed: "shipped",
+  packed: "packed",
   in_transit: "shipped",
   delivered: "delivered",
   completed: "completed",
