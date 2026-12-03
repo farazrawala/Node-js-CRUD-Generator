@@ -3462,14 +3462,9 @@ async function enrichShopifyOrderFulfillments(remoteOrder, client, graphql) {
   if (!remoteOrder?.id) return remoteOrder;
   if (extractShopifyFulfillmentTracking(remoteOrder)) return remoteOrder;
 
-  const fulfillmentStatus = String(remoteOrder.fulfillment_status || "")
-    .trim()
-    .toLowerCase();
-  const looksFulfilled =
-    Boolean(fulfillmentStatus && fulfillmentStatus !== "null") ||
-    (Array.isArray(remoteOrder.fulfillments) && remoteOrder.fulfillments.length > 0);
-
-  if (client && looksFulfilled) {
+  // List payloads often omit fulfillments. A tracking number can already be
+  // on the Shopify order while fulfillment_status is still empty.
+  if (client) {
     try {
       const detailResponse = await client.get({
         path: `orders/${remoteOrder.id}`,
@@ -3509,9 +3504,7 @@ async function attachShopifyFulfillmentTrackingFromGraphql(graphql, remoteOrder)
   if (extractShopifyFulfillmentTracking(remoteOrder)) return remoteOrder;
   const gid = shopifyOrderGid(remoteOrder);
   if (!gid) return remoteOrder;
-  try {
-    const result = await graphql.request(
-      `query OrderFulfillmentTracking($id: ID!) {
+  const simpleQuery = `query OrderFulfillmentTracking($id: ID!) {
         order(id: $id) {
           fulfillments {
             status
@@ -3521,11 +3514,50 @@ async function attachShopifyFulfillmentTrackingFromGraphql(graphql, remoteOrder)
             trackingInfo { company number url }
           }
         }
-      }`,
-      { variables: { id: gid } },
-    );
-    const nodes = shopifyGraphqlData(result)?.order?.fulfillments;
-    if (!Array.isArray(nodes) || !nodes.length) return remoteOrder;
+      }`;
+  const combinedQuery = `query OrderFulfillmentTracking($id: ID!) {
+        order(id: $id) {
+          fulfillments {
+            status
+            displayStatus
+            createdAt
+            updatedAt
+            trackingInfo { company number url }
+          }
+          fulfillmentOrders(first: 20) {
+            nodes {
+              fulfillments(first: 10) {
+                nodes {
+                  status
+                  displayStatus
+                  createdAt
+                  updatedAt
+                  trackingInfo { company number url }
+                }
+              }
+            }
+          }
+        }
+      }`;
+  try {
+    let result;
+    try {
+      result = await graphql.request(combinedQuery, { variables: { id: gid } });
+    } catch (combinedError) {
+      result = await graphql.request(simpleQuery, { variables: { id: gid } });
+    }
+    const orderNode = shopifyGraphqlData(result)?.order;
+    const direct = Array.isArray(orderNode?.fulfillments) ? orderNode.fulfillments : [];
+    const fromOrders = [];
+    const fulfillmentOrders = Array.isArray(orderNode?.fulfillmentOrders?.nodes)
+      ? orderNode.fulfillmentOrders.nodes
+      : [];
+    for (const fulfillmentOrder of fulfillmentOrders) {
+      const nested = fulfillmentOrder?.fulfillments?.nodes;
+      if (Array.isArray(nested)) fromOrders.push(...nested);
+    }
+    const nodes = [...direct, ...fromOrders];
+    if (!nodes.length) return remoteOrder;
     remoteOrder.fulfillments = nodes.map((node) => {
       const display = String(node?.displayStatus || "")
         .trim()
