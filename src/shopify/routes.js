@@ -13,6 +13,7 @@ const {
   listConnections,
   beginConnect,
   completeCallback,
+  completeOrdexaHandoff,
   disconnect,
   updateSettings,
   loadActiveConnection,
@@ -115,6 +116,36 @@ router.get("/connections", async (req, res) => {
     const companyId = companyIdFromRequest(req);
     const connections = await listConnections(companyId);
     res.json({ success: true, connections });
+  } catch (error) {
+    sendError(res, error);
+  }
+});
+
+router.post("/ordexa/complete", async (req, res) => {
+  try {
+    const companyId = companyIdFromRequest(req);
+    const connection = await completeOrdexaHandoff({
+      companyId,
+      userId: req.user?._id,
+      shop: req.body?.shop,
+      code: req.body?.code,
+    });
+    const fresh = await ShopifyConnection.findById(connection._id).select(
+      "+access_token_enc +refresh_token_enc",
+    );
+    try {
+      await registerWebhooks(fresh);
+    } catch (error) {
+      console.warn("[shopify] webhook registration:", error?.message || error);
+    }
+    await enqueue("reconcile", {
+      connectionId: String(connection._id),
+      companyId: String(connection.company_id),
+    });
+    res.json({
+      success: true,
+      connection: presentRecord(connection),
+    });
   } catch (error) {
     sendError(res, error);
   }

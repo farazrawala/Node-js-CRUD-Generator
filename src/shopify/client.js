@@ -4,10 +4,9 @@
  */
 
 require("@shopify/shopify-api/adapters/node");
-const { shopifyApi, Session } = require("@shopify/shopify-api");
+const { shopifyApi } = require("@shopify/shopify-api");
 const { API_VERSION, installedScopes } = require("./constants");
 const { decryptToken } = require("./tokenCrypto");
-const { appCredentials } = require("./oauthToken");
 
 let shopify;
 
@@ -45,11 +44,10 @@ function frontendUrl() {
 
 function getShopify() {
   if (shopify) return shopify;
-  const { clientId, clientSecret } = appCredentials();
   const url = appUrl();
   shopify = shopifyApi({
-    apiKey: clientId,
-    apiSecretKey: clientSecret,
+    apiKey: process.env.SHOPIFY_API_KEY || "ordexa",
+    apiSecretKey: process.env.SHOPIFY_API_SECRET || "ordexa",
     scopes: installedScopes(),
     hostName: url.hostname,
     hostScheme: url.protocol.replace(":", "") || "https",
@@ -93,24 +91,37 @@ async function graphqlRequest(client, query, variables, attempt = 0) {
 }
 
 async function clientForToken(shop, accessToken) {
-  const api = getShopify();
-  const session = new Session({
-    id: api.session.getOfflineId(shop),
-    shop,
-    state: "offline",
-    isOnline: false,
-    accessToken,
-  });
-  const graphql = new api.clients.Graphql({ session });
+  const endpoint = `https://${shop}/admin/api/${API_VERSION}/graphql.json`;
+  async function query(document, variables) {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "X-Shopify-Access-Token": accessToken,
+      },
+      body: JSON.stringify({ query: document, variables }),
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const message =
+        body?.errors?.[0]?.message ||
+        `Shopify Admin API request failed (HTTP ${response.status}).`;
+      throw new Error(message);
+    }
+    if (Array.isArray(body.errors) && body.errors.length) {
+      throw new Error(body.errors.map((error) => error.message).join("; "));
+    }
+    return body.data || null;
+  }
   return {
     shop,
     accessToken,
-    graphql,
-    request(query, options = {}) {
-      return graphql.request(query, options);
+    async query(document, variables) {
+      return query(document, variables);
     },
-    async query(query, variables) {
-      return graphqlRequest(graphql, query, variables);
+    request(document, options = {}) {
+      return query(document, options.variables);
     },
   };
 }

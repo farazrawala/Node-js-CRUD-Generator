@@ -1946,8 +1946,8 @@ function mapPosOrderStatusToShopifyFulfillmentAction(posStatus) {
     return "cancel";
   }
   if (s === "return" || s === "return_received") {
-    // Shopify Payment status → Refunded (fulfillment stays Fulfilled unless restocked)
-    return "refund";
+    // A courier return is not a Shopify refund. Do not mark the order refunded.
+    return "none";
   }
   if (s === "on_hold") {
     return "hold";

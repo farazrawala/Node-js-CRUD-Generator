@@ -132,6 +132,24 @@ function shouldQueueSmsForOrder(company, order) {
  * @param {object} order
  * @param {{ req?: import("express").Request, baseUrl?: string, integration_name?: string }} [options]
  */
+/** "khawaja ikhlaq" → "Khawaja Ikhlaq" for the SMS {name} placeholder. */
+function toCamelCaseName(value) {
+  return String(value || "")
+    .trim()
+    .split(/(\s+)/)
+    .map((part) => {
+      if (!part || /^\s+$/.test(part)) return part;
+      return part
+        .split("-")
+        .map((word) => {
+          if (!word) return word;
+          return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+        })
+        .join("-");
+    })
+    .join("");
+}
+
 function buildSmsOrderMessage(settings, order, options = {}) {
   const { buildOrderIntegrationUrl } = require("./orderConfirmUrl");
   const template =
@@ -163,10 +181,11 @@ function buildSmsOrderMessage(settings, order, options = {}) {
   ).trim();
 
   const replacements = {
-    name:
-      order?.name != null ? String(order.name)
-      : order?.customer_name != null ? String(order.customer_name)
+    name: toCamelCaseName(
+      order?.name != null ? order.name
+      : order?.customer_name != null ? order.customer_name
       : "",
+    ),
     phone: order?.phone != null ? String(order.phone) : "",
     email: order?.email != null ? String(order.email) : "",
     total_amount:

@@ -36,8 +36,19 @@ async function withLock(connection, key, work) {
   try {
     return await work(connection);
   } finally {
-    connection.sync_locks[key] = null;
-    await connection.save();
+    const latest = await ShopifyConnection.findById(connection._id).select(
+      "+access_token_enc +refresh_token_enc",
+    );
+    if (latest) {
+      latest.sync_locks = { ...(latest.sync_locks || {}), [key]: null };
+      if (key === "inventory" && latest.inventory_sync_status === "running") {
+        latest.inventory_sync_status = "idle";
+      }
+      if (key === "fulfillments" && latest.fulfillment_status === "running") {
+        latest.fulfillment_status = "idle";
+      }
+      await latest.save();
+    }
   }
 }
 
@@ -106,20 +117,26 @@ async function runJob(name, data) {
     return withLock(connection, "fulfillments", (row) => syncFulfillments(row));
   }
   if (name === "reconcile") {
-    const tasks = [];
+    const results = [];
+    const steps = [];
     if (data.products !== false && connection.sync_settings?.product_sync_enabled !== false) {
-      tasks.push(withLock(connection, "products", (row) => importProducts(row, data)));
+      steps.push(["products", (row) => importProducts(row, data)]);
     }
     if (data.orders !== false && connection.sync_settings?.order_import_enabled !== false) {
-      tasks.push(withLock(connection, "orders", (row) => importOrders(row)));
+      steps.push(["orders", (row) => importOrders(row)]);
     }
     if (data.inventory !== false) {
-      tasks.push(withLock(connection, "inventory", (row) => importInventory(row)));
+      steps.push(["inventory", (row) => importInventory(row)]);
     }
     if (data.fulfillments !== false && connection.sync_settings?.fulfillment_sync_enabled !== false) {
-      tasks.push(withLock(connection, "fulfillments", (row) => syncFulfillments(row)));
+      steps.push(["fulfillments", (row) => syncFulfillments(row)]);
     }
-    return Promise.all(tasks);
+    for (const [key, work] of steps) {
+      const fresh = await loadConnection(data.connectionId);
+      if (!fresh) break;
+      results.push(await withLock(fresh, key, work));
+    }
+    return results;
   }
   throw new Error(`Unknown Shopify job: ${name}`);
 }

@@ -15,13 +15,10 @@ const {
 const { normalizeShopDomain } = require("./shopDomain");
 const { encryptToken, decryptToken } = require("./tokenCrypto");
 const {
-  appCredentials,
   exchangeAuthorizationCode,
   expiryFrom,
 } = require("./oauthToken");
 const {
-  callbackUrl,
-  getShopify,
   clientForConnection,
   clientForToken,
 } = require("./client");
@@ -33,6 +30,25 @@ const { presentRecord } = require("./present");
 const { assertSameCompany } = require("./tenancy");
 
 const OAUTH_SECRET_PLACEHOLDER = "oauth-managed";
+
+function pluginBaseUrl() {
+  return String(process.env.ORDEXA_APP_URL || "http://localhost:51879")
+    .trim()
+    .replace(/\/$/, "");
+}
+
+function pluginSharedSecret() {
+  const secret = String(
+    process.env.ORDEXA_SHARED_SECRET || process.env.POS_SHARED_SECRET || "",
+  ).trim();
+  if (!secret) {
+    throw httpError(
+      "Set ORDEXA_SHARED_SECRET to the same value as the Shopify plugin POS_SHARED_SECRET.",
+      500,
+    );
+  }
+  return secret;
+}
 
 function httpError(message, status) {
   const error = new Error(message);
@@ -109,7 +125,6 @@ async function beginConnect({ companyId, userId, shopInput }) {
     );
   }
 
-  const { clientId } = appCredentials();
   const state = crypto.randomBytes(24).toString("hex");
   await ShopifyOauthState.create({
     company_id: companyId,
@@ -120,16 +135,11 @@ async function beginConnect({ companyId, userId, shopInput }) {
     expires_at: new Date(Date.now() + 15 * 60 * 1000),
   });
 
-  const params = new URLSearchParams({
-    client_id: clientId,
-    scope: installedScopes().join(","),
-    redirect_uri: callbackUrl(),
-    state,
-  });
-  getShopify().utils.sanitizeShop(shop, true);
+  const install = new URL("/auth", `${pluginBaseUrl()}/`);
+  install.searchParams.set("shop", shop);
   return {
     shop,
-    authorizeUrl: `https://${shop}/admin/oauth/authorize?${params.toString()}`,
+    authorizeUrl: install.toString(),
   };
 }
 
@@ -145,7 +155,7 @@ async function upsertIntegration({
     store_type: "shopify",
     name: shopName || shop,
     url: shop,
-    key: process.env.SHOPIFY_API_KEY,
+    key: process.env.SHOPIFY_API_KEY || "22be2c64e086e194501a7167ac2dbc04",
     secret: OAUTH_SECRET_PLACEHOLDER,
     token: encryptToken(tokenData.access_token),
     refresh_token: tokenData.refresh_token
@@ -175,23 +185,16 @@ async function upsertIntegration({
   return created._id;
 }
 
-async function completeCallback({ shop, code, state }) {
-  const domain = normalizeShopDomain(shop);
-  if (!domain) throw httpError("Shopify returned an invalid shop domain.", 400);
-
-  const pending = await ShopifyOauthState.findOneAndDelete({
-    state: String(state || ""),
-    shop_domain: domain,
-    expires_at: { $gt: new Date() },
-  });
-  if (!pending) {
-    throw httpError("Shopify authorization expired. Start the connection again.", 400);
-  }
-
+async function saveOauthConnection({
+  companyId,
+  userId,
+  domain,
+  tokenData,
+}) {
   const taken = await ShopifyConnection.findOne({
     shop_domain: domain,
     status: "connected",
-    company_id: { $ne: pending.company_id },
+    company_id: { $ne: companyId },
   })
     .select("_id")
     .lean();
@@ -202,7 +205,6 @@ async function completeCallback({ shop, code, state }) {
     );
   }
 
-  const tokenData = await exchangeAuthorizationCode(domain, code);
   const client = await clientForToken(domain, tokenData.access_token);
   let shopName = domain;
   let shopifyId = domain;
@@ -217,8 +219,8 @@ async function completeCallback({ shop, code, state }) {
   }
 
   const integrationId = await upsertIntegration({
-    companyId: pending.company_id,
-    userId: pending.user_id,
+    companyId,
+    userId,
     shop: domain,
     shopName,
     tokenData,
@@ -229,35 +231,34 @@ async function completeCallback({ shop, code, state }) {
     .map((item) => item.trim())
     .filter(Boolean);
 
-  let connection;
   try {
-    connection = await ShopifyConnection.findOneAndUpdate(
-    { company_id: pending.company_id, shop_domain: domain },
-    {
-      $set: {
-        shopify_id: shopifyId,
-        shop_name: shopName,
-        integration_id: integrationId,
-        status: "connected",
-        granted_scopes: scopes.length ? scopes : installedScopes(),
-        access_token_enc: encryptToken(tokenData.access_token),
-        refresh_token_enc: tokenData.refresh_token
-          ? encryptToken(tokenData.refresh_token)
-          : "",
-        token_expires_at: expiryFrom(tokenData),
-        installed_by: pending.user_id || undefined,
-        installed_at: new Date(),
-        uninstalled_at: null,
-        last_error: "",
+    return await ShopifyConnection.findOneAndUpdate(
+      { company_id: companyId, shop_domain: domain },
+      {
+        $set: {
+          shopify_id: shopifyId,
+          shop_name: shopName,
+          integration_id: integrationId,
+          status: "connected",
+          granted_scopes: scopes.length ? scopes : installedScopes(),
+          access_token_enc: encryptToken(tokenData.access_token),
+          refresh_token_enc: tokenData.refresh_token
+            ? encryptToken(tokenData.refresh_token)
+            : "",
+          token_expires_at: expiryFrom(tokenData),
+          installed_by: userId || undefined,
+          installed_at: new Date(),
+          uninstalled_at: null,
+          last_error: "",
+        },
+        $setOnInsert: {
+          company_id: companyId,
+          shop_domain: domain,
+          sync_settings: { ...DEFAULT_SYNC_SETTINGS },
+        },
       },
-      $setOnInsert: {
-        company_id: pending.company_id,
-        shop_domain: domain,
-        sync_settings: { ...DEFAULT_SYNC_SETTINGS },
-      },
-    },
-    { upsert: true, new: true },
-  );
+      { upsert: true, new: true },
+    );
   } catch (error) {
     if (error?.code === 11000) {
       throw httpError(
@@ -267,8 +268,69 @@ async function completeCallback({ shop, code, state }) {
     }
     throw error;
   }
+}
 
-  return connection;
+async function completeOrdexaHandoff({ companyId, userId, shop, code }) {
+  const domain = normalizeShopDomain(shop);
+  if (!domain) throw httpError("Shopify returned an invalid shop domain.", 400);
+  if (!code || String(code).length < 20) {
+    throw httpError("The Shopify plugin handoff code is missing.", 400);
+  }
+
+  const pending = await ShopifyOauthState.findOneAndDelete({
+    company_id: companyId,
+    shop_domain: domain,
+    expires_at: { $gt: new Date() },
+  });
+  if (!pending) {
+    throw httpError("Shopify authorization expired. Start the connection again.", 400);
+  }
+
+  const response = await fetch(`${pluginBaseUrl()}/shopify/token-exchange`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "x-pos-shared-secret": pluginSharedSecret(),
+    },
+    body: JSON.stringify({ shop: domain, code: String(code) }),
+  });
+  const tokenData = await response.json().catch(() => ({}));
+  if (!response.ok || !tokenData.access_token) {
+    throw httpError(
+      tokenData.error || "The Shopify plugin did not return an access token.",
+      response.status === 401 ? 401 : 502,
+    );
+  }
+
+  return saveOauthConnection({
+    companyId,
+    userId: pending.user_id || userId,
+    domain,
+    tokenData,
+  });
+}
+
+async function completeCallback({ shop, code, state }) {
+  const domain = normalizeShopDomain(shop);
+  if (!domain) throw httpError("Shopify returned an invalid shop domain.", 400);
+
+  const pending = await ShopifyOauthState.findOneAndDelete({
+    state: String(state || ""),
+    shop_domain: domain,
+    expires_at: { $gt: new Date() },
+  });
+  if (!pending) {
+    throw httpError("Shopify authorization expired. Start the connection again.", 400);
+  }
+
+  const tokenData = await exchangeAuthorizationCode(domain, code);
+  return saveOauthConnection({
+    companyId: pending.company_id,
+    userId: pending.user_id,
+    domain,
+    tokenData,
+  });
 }
 
 async function disconnect(companyId, id) {
@@ -361,6 +423,7 @@ module.exports = {
   getConnection,
   beginConnect,
   completeCallback,
+  completeOrdexaHandoff,
   disconnect,
   markUninstalled,
   updateSettings,
