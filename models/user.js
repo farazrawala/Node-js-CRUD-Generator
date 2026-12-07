@@ -227,6 +227,11 @@ const userSchema = new mongoose.Schema(
       default: false,
       field_name: "Make default customer",
     },
+    archived: {
+      type: Boolean,
+      default: false,
+      field_name: "Archive",
+    },
     role: {
       type: [String],
       required: true,
