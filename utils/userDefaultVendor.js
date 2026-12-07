@@ -59,6 +59,41 @@ function validateDefaultVendorFlag(updateData, existingUser) {
   return null;
 }
 
+function phoneDigits(value) {
+  return String(value ?? "").replace(/\D/g, "");
+}
+
+/**
+ * One stored phone number per company. The placeholder "92" is not treated as a real number.
+ * Returns an error object or null.
+ */
+async function assertUniqueUserPhone(updateData, existingUser) {
+  if (updateData?.phone === undefined && !existingUser) return null;
+  const raw = updateData?.phone !== undefined ? updateData.phone : existingUser?.phone;
+  const digits = phoneDigits(raw);
+  if (!digits || digits === "92" || digits.length < 7) return null;
+
+  const companyId = coalesceObjectId(
+    updateData?.company_id || existingUser?.company_id,
+  );
+  const query = {
+    phone: digits,
+    deletedAt: null,
+  };
+  if (companyId) query.company_id = companyId;
+  const selfId = coalesceObjectId(existingUser?._id);
+  if (selfId) query._id = { $ne: selfId };
+
+  const found = await User.findOne(query).select("_id").lean();
+  if (!found) return null;
+  return {
+    success: false,
+    status: 400,
+    error: "Duplicate phone",
+    message: "A customer with this phone number already exists.",
+  };
+}
+
 /**
  * When one user is default vendor/customer, clear that flag on all other users in the same company.
  * @param {import("mongoose").ClientSession | null} [session]
@@ -98,6 +133,7 @@ async function findDefaultVendor(companyId) {
 module.exports = {
   userHasRole,
   validateDefaultVendorFlag,
+  assertUniqueUserPhone,
   syncDefaultVendorFlag,
   findDefaultVendor,
 };

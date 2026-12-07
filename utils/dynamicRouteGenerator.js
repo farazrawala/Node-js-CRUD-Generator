@@ -515,10 +515,13 @@ function generateControllerFunctions(modelName) {
       const beforeCreate =
         modelName === "user"
           ? async (modelData) => {
-              const { validateDefaultVendorFlag } = require(
-                "./userDefaultVendor",
-              );
-              return validateDefaultVendorFlag(modelData, modelData);
+              const {
+                validateDefaultVendorFlag,
+                assertUniqueUserPhone,
+              } = require("./userDefaultVendor");
+              const flagError = validateDefaultVendorFlag(modelData, modelData);
+              if (flagError) return flagError;
+              return assertUniqueUserPhone(modelData, null);
             }
           : modelName === "sync_product"
             ? async (modelData, req) => {
@@ -641,13 +644,23 @@ function generateControllerFunctions(modelName) {
               salt,
             );
           }
-          const { validateDefaultVendorFlag } = require("./userDefaultVendor");
+          const {
+            validateDefaultVendorFlag,
+            assertUniqueUserPhone,
+          } = require("./userDefaultVendor");
           const flagError = validateDefaultVendorFlag(
             updateData,
             existingRecord,
           );
           if (flagError) {
             throw new Error(flagError.message);
+          }
+          const phoneError = await assertUniqueUserPhone(
+            updateData,
+            existingRecord,
+          );
+          if (phoneError) {
+            throw new Error(phoneError.message);
           }
         } else if (
           // handleGenericUpdate strips `password` by default; re-apply for
