@@ -68,9 +68,10 @@ function phoneDigits(value) {
  * Returns an error object or null.
  */
 async function assertUniqueUserPhone(updateData, existingUser) {
-  if (updateData?.phone === undefined && !existingUser) return null;
-  const raw = updateData?.phone !== undefined ? updateData.phone : existingUser?.phone;
-  const digits = phoneDigits(raw);
+  // Archive and other field updates must not re-check a phone that is not changing.
+  if (updateData?.phone === undefined) return null;
+  const digits = phoneDigits(updateData.phone);
+  if (existingUser && digits === phoneDigits(existingUser.phone)) return null;
   if (!digits || digits === "92" || digits.length < 7) return null;
 
   const companyId = coalesceObjectId(
