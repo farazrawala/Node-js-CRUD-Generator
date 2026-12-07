@@ -934,6 +934,24 @@ function generateControllerFunctions(modelName) {
           if (modelName === "logs") {
             filter = applyLogsTagQueryFilter(filter, req.query);
           }
+          if (
+            modelName === "user" &&
+            (req.query.duplicate_phone === "1" || req.query.duplicate_phone === "true")
+          ) {
+            const User = require("../models/user");
+            const groups = await User.aggregate([
+              {
+                $match: {
+                  ...filter,
+                  phone: { $exists: true, $nin: [null, "", "92"] },
+                },
+              },
+              { $group: { _id: "$phone", count: { $sum: 1 } } },
+              { $match: { count: { $gte: 2 } } },
+            ]);
+            const phones = groups.map((row) => row._id).filter(Boolean);
+            filter.phone = { $in: phones.length ? phones : ["__none__"] };
+          }
           const sort = buildSortFromQuery(req.query, { createdAt: -1 });
 
           return handleGenericGetAll(req, modelName, {
