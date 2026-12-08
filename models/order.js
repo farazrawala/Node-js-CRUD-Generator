@@ -94,6 +94,7 @@ const ORDER_TAG_VALUES = [
   "packed",
   "critical",
   "shipper_advise",
+  "allow_to_open",
 ];
 
 /**
