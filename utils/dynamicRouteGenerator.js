@@ -944,7 +944,7 @@ function generateControllerFunctions(modelName) {
               {
                 $match: {
                   ...filter,
-                  phone: { $exists: true, $nin: [null, "", "92"] },
+                  phone: { $regex: "^03\\d{9}$" },
                 },
               },
               { $group: { _id: "$phone", count: { $sum: 1 } } },
