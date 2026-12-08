@@ -42,6 +42,7 @@ const RESERVED_QUERY_KEYS = new Set([
   "include_inactive",
   "include_deleted",
   "role",
+  "duplicate_phone",
   "tag",
   "integration_id",
   "integrationId",
