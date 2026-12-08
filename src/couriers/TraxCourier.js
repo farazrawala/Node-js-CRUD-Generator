@@ -310,6 +310,12 @@ class TraxCourier extends BaseCourier {
       item_insurance: 0,
       pickup_date: pickupDate,
       special_instructions: courierRemarksText(order).slice(0, 190),
+      open_shipment:
+        order.openShipment === 1 ||
+        order.open_shipment === 1 ||
+        order.allowToOpen === true
+          ? 1
+          : 0,
       estimated_weight: weight,
       shipping_mode_id: Number(settings.shipping_mode_id || 1),
       amount: cod,

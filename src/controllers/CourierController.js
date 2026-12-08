@@ -113,6 +113,14 @@ function bookingOptionsFromReq(req) {
       req.body?.city_name ||
       req.query?.city ||
       null,
+    openShipment:
+      req.body?.open_shipment ??
+      req.body?.openShipment ??
+      req.body?.allowToOpen ??
+      req.body?.allow_to_open ??
+      req.query?.open_shipment ??
+      req.query?.openShipment ??
+      null,
   };
 }
 

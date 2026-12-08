@@ -577,6 +577,26 @@ async function createShipment(orderId, options = {}) {
       }
     }
 
+    const rawOpenShipment =
+      options.openShipment ??
+      options.open_shipment ??
+      options.allowToOpen ??
+      options.allow_to_open;
+    const hasOpenShipmentFlag =
+      rawOpenShipment !== undefined &&
+      rawOpenShipment !== null &&
+      rawOpenShipment !== "";
+    if (hasOpenShipmentFlag) {
+      const openShipment =
+        rawOpenShipment === true ||
+        rawOpenShipment === "true" ||
+        rawOpenShipment === 1 ||
+        rawOpenShipment === "1"
+          ? 1
+          : 0;
+      order.openShipment = openShipment;
+    }
+
     const result = await driver.createShipment(order);
 
     const shipment = await CourierShipment.create({
@@ -649,6 +669,17 @@ async function createShipment(orderId, options = {}) {
         });
       }
       await mongoose.model("order").findByIdAndUpdate(order._id, orderUpdate);
+      if (hasOpenShipmentFlag) {
+        if (order.openShipment === 1) {
+          await mongoose
+            .model("order")
+            .updateOne({ _id: order._id }, { $addToSet: { tags: "allow_to_open" } });
+        } else {
+          await mongoose
+            .model("order")
+            .updateOne({ _id: order._id }, { $pull: { tags: "allow_to_open" } });
+        }
+      }
       try {
         const updatedOrder = await mongoose
           .model("order")
