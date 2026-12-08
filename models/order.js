@@ -95,6 +95,7 @@ const ORDER_TAG_VALUES = [
   "critical",
   "shipper_advise",
   "allow_to_open",
+  "replacement",
 ];
 
 /**
