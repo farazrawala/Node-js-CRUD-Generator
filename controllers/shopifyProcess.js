@@ -5793,6 +5793,120 @@ async function fulfillShopifyFulfillmentOrders(
   return openOrders.map((fo) => fo.id);
 }
 
+function shopifyVariantGidFromReference(reference) {
+  const raw = String(reference || "").trim();
+  const numeric = raw.includes(":") ? raw.split(":").pop() : raw;
+  return /^\d+$/.test(numeric) ? `gid://shopify/ProductVariant/${numeric}` : "";
+}
+
+/** Create a new Shopify order for a POS order that has no store order yet. Does not touch any existing Shopify order. */
+async function createShopifyOrderFromPos(graphql, integration, posOrder) {
+  const orderId = posOrder?._id || posOrder?.id;
+  const integrationId = integration?._id || integration?.id;
+  if (!orderId || !integrationId) {
+    throw new Error("Order and Shopify store are required to create a Shopify order.");
+  }
+  const items = await OrderItem.find({ order_id: orderId, deletedAt: null }).lean();
+  const lineItems = [];
+  const missing = [];
+  for (const line of items) {
+    const productId = line?.product_id?._id || line?.product_id;
+    const mapped = productId
+      ? await SyncProduct.findOne({
+          integration_id: integrationId,
+          product_id: productId,
+          deletedAt: null,
+        })
+          .select("refference_id")
+          .lean()
+      : null;
+    const variantId = shopifyVariantGidFromReference(mapped?.refference_id);
+    if (!variantId) {
+      missing.push(String(line?.order_item_description || productId || "product"));
+      continue;
+    }
+    const qty = Math.max(1, Math.round(Number(line?.qty) || 1));
+    lineItems.push({
+      variantId,
+      quantity: qty,
+      priceSet: {
+        shopMoney: {
+          amount: (Number(line?.price) || 0).toFixed(2),
+          currencyCode: "PKR",
+        },
+      },
+    });
+  }
+  if (!lineItems.length) {
+    throw new Error(
+      missing.length
+        ? `These products are not linked to Shopify: ${missing.join(", ")}`
+        : "This order has no products to send to Shopify.",
+    );
+  }
+
+  const fullName = String(posOrder.name || "Customer").trim() || "Customer";
+  const [firstName, ...restName] = fullName.split(/\s+/);
+  const phone = String(posOrder.phone || "").trim();
+  const email = String(posOrder.email || "").trim();
+  const orderInput = {
+    lineItems,
+    financialStatus: "PENDING",
+    shippingAddress: {
+      firstName: firstName || "Customer",
+      lastName: restName.join(" ") || "-",
+      address1: String(posOrder.address || "").trim() || "Address",
+      city: String(posOrder.city || "").trim() || "City",
+      countryCode: "PK",
+      ...(phone ? { phone } : {}),
+    },
+    note: `OMS ${posOrder.order_no || orderId}`.trim(),
+    ...(email ? { email } : {}),
+    ...(phone ? { phone } : {}),
+  };
+  const shipping = Number(posOrder.shipping ?? posOrder.shipment) || 0;
+  if (shipping > 0) {
+    orderInput.shippingLines = [
+      {
+        title: "Shipping",
+        priceSet: {
+          shopMoney: { amount: shipping.toFixed(2), currencyCode: "PKR" },
+        },
+      },
+    ];
+  }
+
+  const result = await graphql.request(
+    `mutation orderCreate($order: OrderCreateOrderInput!) {
+      orderCreate(order: $order) {
+        order { id legacyResourceId name }
+        userErrors { field message }
+      }
+    }`,
+    { variables: { order: orderInput } },
+  );
+  const payload = result?.data?.orderCreate || result?.body?.data?.orderCreate;
+  const userErrors = Array.isArray(payload?.userErrors) ? payload.userErrors : [];
+  if (userErrors.length || !payload?.order?.legacyResourceId) {
+    throw new Error(
+      userErrors.map((error) => error.message).filter(Boolean).join("; ") ||
+        "Shopify did not create the order.",
+    );
+  }
+
+  const legacyId = String(payload.order.legacyResourceId);
+  await Order.updateOne(
+    { _id: orderId },
+    {
+      $set: {
+        integration_order_id: legacyId,
+        description: `shopify:order:${legacyId}`,
+      },
+    },
+  );
+  return { legacyId, name: payload.order.name || `#${legacyId}` };
+}
+
 async function push_order(req, res, process) {
   const integration = process?.integration_id;
   const posOrder = process?.order_id;
@@ -5812,11 +5926,21 @@ async function push_order(req, res, process) {
 
   const remoteId = resolveRemoteOrderIdFromPosOrder(posOrder, "shopify");
   if (!remoteId) {
-    return res.status(400).json({
-      success: false,
-      message:
-        "POS order has no Shopify reference (description or integration_order_id).",
-    });
+    try {
+      return await runWithShopifyClient(integration, process, async (_client, activeIntegration, graphql) => {
+        const created = await createShopifyOrderFromPos(graphql, activeIntegration, posOrder);
+        return res.status(200).json({
+          success: true,
+          message: `Created Shopify order ${created.name}. The original Shopify order was not changed.`,
+          data: { remote_id: created.legacyId, order_name: created.name, created: true },
+        });
+      });
+    } catch (error) {
+      return res.status(400).json({
+        success: false,
+        message: error?.message || "Could not create a new Shopify order.",
+      });
+    }
   }
 
   const posStatus = String(posOrder.order_status || "placed").trim();
