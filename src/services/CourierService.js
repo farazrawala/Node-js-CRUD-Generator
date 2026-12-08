@@ -1570,6 +1570,10 @@ async function refreshTrackingForShipment(shipment, options = {}) {
     tracking: history,
     history,
     last_tracking_sync: new Date(),
+    last_tracking_activity_sync:
+      orderTracking?.last_tracking_activity_sync ||
+      beforeOrder?.last_tracking_activity_sync ||
+      null,
     push_order_tracking,
     raw: options.includeRaw ? result.raw : undefined,
   };
@@ -1678,7 +1682,9 @@ async function loadPreviousTrackingResponse(shipment, options = {}, err) {
   const Order = mongoose.model("order");
   const order = shipment.order_id
     ? await Order.findById(shipment.order_id)
-        .select("tracking_status tracking_details tracking_history order_status exact_courier_status")
+        .select(
+          "tracking_status tracking_details tracking_history order_status exact_courier_status last_tracking_activity_sync",
+        )
         .lean()
     : null;
 
@@ -1736,6 +1742,7 @@ async function loadPreviousTrackingResponse(shipment, options = {}, err) {
     tracking: history,
     history,
     last_tracking_sync: shipment.last_tracking_sync || null,
+    last_tracking_activity_sync: order?.last_tracking_activity_sync || null,
     push_order_tracking: {
       queued: false,
       reason: "stale_tracking",
@@ -1840,7 +1847,7 @@ async function persistOrderTracking(shipment, result) {
   try {
     order = await Order.findById(shipment.order_id)
       .select(
-        "order_status company_id deletedAt status courier_tracking_number tracking_status exact_courier_status order_no integration_order_id integration_id name email createdAt",
+        "order_status company_id deletedAt status courier_tracking_number tracking_status exact_courier_status last_tracking_activity_sync order_no integration_order_id integration_id name email createdAt",
       )
       .lean();
   } catch (err) {
@@ -2084,6 +2091,10 @@ async function persistOrderTracking(shipment, result) {
       : null,
     order_no: order?.order_no || null,
     integration_order_id: order?.integration_order_id || null,
+    last_tracking_activity_sync:
+      update.last_tracking_activity_sync ||
+      order?.last_tracking_activity_sync ||
+      null,
   };
 }
 
