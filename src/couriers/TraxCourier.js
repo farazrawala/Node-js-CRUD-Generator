@@ -242,10 +242,30 @@ class TraxCourier extends BaseCourier {
     return Number(chosen.id);
   }
 
+  isReplacementOrder(order) {
+    if (
+      order?.isReplacement === true ||
+      order?.is_replacement === true ||
+      order?.replacement === true
+    ) {
+      return true;
+    }
+    const tags = Array.isArray(order?.tags) ? order.tags : [];
+    return tags.some((item) => {
+      const value =
+        item && typeof item === "object"
+          ? item.tag ?? item.name ?? item.value ?? item.key
+          : item;
+      return String(value || "").trim().toLowerCase() === "replacement";
+    });
+  }
+
   /**
    * @param {import('../utils/orderContextLoader').OrderContext} order
+   * @param {{ replacement?: boolean }} [opts]
    */
-  async buildBookBody(order) {
+  async buildBookBody(order, opts = {}) {
+    const replacement = Boolean(opts.replacement);
     const settings = this.config.settings || {};
     const shipping = order.shippingAddress || {};
     const customer = order.customer || {};
@@ -259,7 +279,10 @@ class TraxCourier extends BaseCourier {
       Math.max(1, Math.round(Number(order.pieces) || 1)),
     );
     const cod = Math.max(0, Math.round(Number(order.codAmount) || 0));
-    const weight = Math.max(0.5, Number(order.weight) || 0.5);
+    const weight = Math.max(
+      0.5,
+      Number(order.weightKg ?? order.weight ?? order.estimated_weight) || 0.5,
+    );
     const description = String(
       (order.items || [])
         .map((i) => {
@@ -284,7 +307,7 @@ class TraxCourier extends BaseCourier {
       String(today.getDate()).padStart(2, "0"),
     ].join("-");
 
-    return {
+    const body = {
       service_type_id: Number(settings.service_type_id || 1),
       pickup_address_id: pickupId,
       information_display: Number(settings.information_display ?? 0),
@@ -322,17 +345,47 @@ class TraxCourier extends BaseCourier {
       payment_mode_id: Number(
         settings.payment_mode_id || (cod > 0 ? 1 : 4),
       ),
-      charges_mode_id: Number(settings.charges_mode_id || 4),
-      delivery_type_id: Number(settings.delivery_type_id || 1),
-      pieces_quantity: qty,
     };
+
+    if (replacement) {
+      const orig = String(
+        order.origTrackingNumber ||
+          order.orig_tracking_number ||
+          order.original_tracking_number ||
+          "",
+      ).trim();
+      if (!orig) {
+        throw fromProviderMessage(
+          "Original tracking number is required for a Trax replacement booking",
+          { provider: this.providerName, httpStatus: 400 },
+        );
+      }
+      body.orig_tracking_number = orig;
+      return body;
+    }
+
+    body.charges_mode_id = Number(settings.charges_mode_id || 4);
+    body.delivery_type_id = Number(settings.delivery_type_id || 1);
+    body.pieces_quantity = qty;
+    return body;
   }
 
   async createShipment(order) {
-    const body = await this.buildBookBody(order);
-    const res = await this.request("shipment/book", { method: "POST", body });
+    const replacement = this.isReplacementOrder(order);
+    const body = await this.buildBookBody(order, { replacement });
+    let res = await this.request(
+      replacement ? "shipment/replacement/book" : "shipment/book",
+      { method: "POST", body },
+    );
+    // Older Sonic accounts only expose regular /shipment/book.
+    if (replacement && (res.status === 404 || res.status === 405)) {
+      res = await this.request("shipment/book", { method: "POST", body });
+    }
     if (res.status >= 400 || !this.isOk(res.data)) {
-      throw this.providerError(res, "Trax booking failed");
+      throw this.providerError(
+        res,
+        replacement ? "Trax replacement booking failed" : "Trax booking failed",
+      );
     }
     const tracking =
       res.data?.["tracking number"] ||
@@ -345,10 +398,14 @@ class TraxCourier extends BaseCourier {
       status: UNIFIED_STATUSES.BOOKED,
       codAmount: body.amount,
       weight: body.estimated_weight,
-      pieces: body.pieces_quantity,
+      pieces: body.item_quantity || body.pieces_quantity,
       request: body,
       response: res.data,
-      message: res.data?.message || "Shipment has been Booked",
+      message:
+        res.data?.message ||
+        (replacement
+          ? "Replacement shipment has been Booked"
+          : "Shipment has been Booked"),
     });
   }
 

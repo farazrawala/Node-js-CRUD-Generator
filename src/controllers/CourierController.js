@@ -121,6 +121,33 @@ function bookingOptionsFromReq(req) {
       req.query?.open_shipment ??
       req.query?.openShipment ??
       null,
+    isReplacement:
+      req.body?.isReplacement ??
+      req.body?.is_replacement ??
+      req.body?.replacement ??
+      req.query?.isReplacement ??
+      req.query?.is_replacement ??
+      null,
+    origTrackingNumber:
+      req.body?.orig_tracking_number ??
+      req.body?.origTrackingNumber ??
+      req.body?.original_tracking_number ??
+      req.query?.orig_tracking_number ??
+      req.query?.origTrackingNumber ??
+      null,
+    weight:
+      req.body?.estimated_weight ??
+      req.body?.estimatedWeight ??
+      req.body?.weight ??
+      req.query?.estimated_weight ??
+      req.query?.weight ??
+      null,
+    pieces:
+      req.body?.pieces ??
+      req.body?.pieces_quantity ??
+      req.body?.item_quantity ??
+      req.query?.pieces ??
+      null,
   };
 }
 

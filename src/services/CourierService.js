@@ -9,6 +9,7 @@ const CourierFactory = require("../couriers/CourierFactory");
 const {
   UNIFIED_STATUSES,
   TERMINAL_STATUSES,
+  PROVIDERS,
   normalizeProviderKey,
   readCourierSandboxEnv,
 } = require("../couriers/constants");
@@ -35,6 +36,24 @@ function pickShipmentCourierCompany(shipment) {
   if (!req || typeof req !== "object") return null;
   const value = String(req.courierCompany || req.courier_company || "").trim();
   return value || null;
+}
+
+function orderHasTag(order, tag) {
+  const want = String(tag || "").trim().toLowerCase();
+  const tags = Array.isArray(order?.tags) ? order.tags : [];
+  return tags.some((item) => {
+    const value =
+      item && typeof item === "object"
+        ? item.tag ?? item.name ?? item.value ?? item.key
+        : item;
+    return String(value || "").trim().toLowerCase() === want;
+  });
+}
+
+function isTruthyFlag(value) {
+  return (
+    value === true || value === 1 || value === "1" || value === "true"
+  );
 }
 
 /** Skip a repeat health check for the same courier during a bulk run. */
@@ -445,10 +464,6 @@ async function createShipment(orderId, options = {}) {
     .sort({ created_at: -1 })
     .lean();
 
-  if (existing) {
-    throw alreadyShipped(orderId, existing.tracking_number);
-  }
-
   let driver;
   let providerKey;
   let config;
@@ -463,6 +478,33 @@ async function createShipment(orderId, options = {}) {
       return enqueueShipmentCreation(order, options, err);
     }
     throw err;
+  }
+
+  const isReplacementBooking =
+    providerKey === PROVIDERS.TRAX &&
+    (isTruthyFlag(options.isReplacement) ||
+      isTruthyFlag(options.is_replacement) ||
+      isTruthyFlag(options.replacement) ||
+      orderHasTag(order, "replacement"));
+  let origTrackingNumber = String(
+    options.origTrackingNumber ||
+      options.orig_tracking_number ||
+      options.original_tracking_number ||
+      "",
+  ).trim();
+  if (isReplacementBooking && !origTrackingNumber) {
+    origTrackingNumber = String(
+      existing?.tracking_number || order.courier_tracking_number || "",
+    ).trim();
+  }
+  if (existing) {
+    const replacingOriginal =
+      isReplacementBooking &&
+      origTrackingNumber &&
+      String(existing.tracking_number || "").trim() === origTrackingNumber;
+    if (!replacingOriginal) {
+      throw alreadyShipped(orderId, existing.tracking_number);
+    }
   }
 
   const healthKey = `${company._id}:${providerKey}:${options.courierId || ""}`;
@@ -597,6 +639,30 @@ async function createShipment(orderId, options = {}) {
       order.openShipment = openShipment;
     }
 
+    const rawWeight =
+      options.weight ?? options.estimated_weight ?? options.estimatedWeight;
+    if (rawWeight != null && rawWeight !== "") {
+      const weight = Number(rawWeight);
+      if (Number.isFinite(weight) && weight > 0) {
+        order.weightKg = weight;
+        order.weight = weight;
+      }
+    }
+    const rawPieces =
+      options.pieces ?? options.pieces_quantity ?? options.item_quantity;
+    if (rawPieces != null && rawPieces !== "") {
+      const pieces = Number(rawPieces);
+      if (Number.isFinite(pieces) && pieces > 0) {
+        order.pieces = Math.min(10, Math.max(1, Math.round(pieces)));
+      }
+    }
+
+    if (isReplacementBooking) {
+      order.isReplacement = true;
+      order.origTrackingNumber = origTrackingNumber;
+      order.orig_tracking_number = origTrackingNumber;
+    }
+
     const result = await driver.createShipment(order);
 
     const shipment = await CourierShipment.create({
@@ -679,6 +745,11 @@ async function createShipment(orderId, options = {}) {
             .model("order")
             .updateOne({ _id: order._id }, { $pull: { tags: "allow_to_open" } });
         }
+      }
+      if (isReplacementBooking) {
+        await mongoose
+          .model("order")
+          .updateOne({ _id: order._id }, { $addToSet: { tags: "replacement" } });
       }
       try {
         const updatedOrder = await mongoose
