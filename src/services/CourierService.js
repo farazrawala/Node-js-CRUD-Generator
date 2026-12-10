@@ -2528,10 +2528,41 @@ async function printLabel(orderId, options = {}) {
           order?.created_at ||
           "";
         const { composeFlagshipLabelWithInvoice } = require("../utils/stampCourierLabelLogos");
+        const req = shipment.api_request && typeof shipment.api_request === "object"
+          ? shipment.api_request
+          : {};
+        const existingFields =
+          order?.replacement_fields && typeof order.replacement_fields === "object"
+            ? order.replacement_fields
+            : {};
+        const orderForLabel = {
+          ...(order || {}),
+          replacement_fields: {
+            orig_tracking_number:
+              existingFields.orig_tracking_number ||
+              req.orig_tracking_number ||
+              "",
+            estimated_weight:
+              existingFields.estimated_weight ??
+              req.estimated_weight ??
+              shipment.weight,
+            pieces:
+              existingFields.pieces ??
+              req.item_quantity ??
+              req.pieces_quantity ??
+              shipment.pieces,
+            replacement_remarks:
+              existingFields.replacement_remarks ||
+              req.replacement_remarks ||
+              "",
+            open_shipment:
+              existingFields.open_shipment ?? req.open_shipment ?? null,
+          },
+        };
         const stamped = await composeFlagshipLabelWithInvoice(pdfBuf, {
           company,
           integration,
-          order,
+          order: orderForLabel,
           items,
           courierName,
           paymentMethod,

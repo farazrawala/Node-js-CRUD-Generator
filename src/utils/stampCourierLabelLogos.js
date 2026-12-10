@@ -453,6 +453,77 @@ function stampShipperNameAndPhone(
   }
 }
 
+function orderHasReplacementTag(order) {
+  const tags = Array.isArray(order?.tags) ? order.tags : [];
+  return tags.some((item) => {
+    const value =
+      item && typeof item === "object"
+        ? item.tag ?? item.name ?? item.value ?? item.key
+        : item;
+    return String(value || "").trim().toLowerCase() === "replacement";
+  });
+}
+
+function replacementFieldsComment(order) {
+  const fields =
+    order?.replacement_fields && typeof order.replacement_fields === "object"
+      ? order.replacement_fields
+      : {};
+  const orig = String(
+    fields.orig_tracking_number ||
+      order?.orig_tracking_number ||
+      order?.origTrackingNumber ||
+      "",
+  ).trim();
+  const remarks = String(fields.replacement_remarks || "").trim();
+  const weight = fields.estimated_weight;
+  const pieces = fields.pieces;
+  const open = Number(fields.open_shipment) === 1;
+  if (!orderHasReplacementTag(order) && !orig && !remarks) return "";
+  const parts = [];
+  if (orig) parts.push(`Orig CN ${orig}`);
+  if (weight != null && weight !== "" && Number.isFinite(Number(weight))) {
+    parts.push(`${Number(weight)}kg`);
+  }
+  if (pieces != null && pieces !== "" && Number.isFinite(Number(pieces))) {
+    parts.push(`${Number(pieces)} pcs`);
+  }
+  if (open) parts.push("Allow to open");
+  if (remarks) parts.push(remarks);
+  return parts.join(" | ");
+}
+
+/**
+ * Draw replacement_fields under Trax REMARKS ("Call to consignee").
+ * Measured on A4 2-up pack: remarks cell sits just above the invoice half.
+ */
+function stampTraxReplacementRemarks(page, font, order) {
+  const text = replacementFieldsComment(order);
+  if (!text) return;
+  const { width, height } = page.getSize();
+  const midY = height / 2;
+  const x = 32;
+  const maxW = width - 64;
+  const size = 8;
+  const lineH = 10;
+  const lines = wrapLines(font, text, size, maxW, 3);
+  if (!lines.length) return;
+  let y = midY + 16 + (lines.length - 1) * lineH;
+  const maxY = midY + 42;
+  if (y > maxY) y = maxY;
+  for (const line of lines) {
+    if (y < midY + 6) break;
+    page.drawText(line, {
+      x,
+      y,
+      size,
+      font,
+      color: rgb(0.05, 0.05, 0.05),
+    });
+    y -= lineH;
+  }
+}
+
 /**
  * Replace Trax "Booked" YYYY-MM-DD with DD/MM/YYYY on the A4 2-up label.
  */
@@ -752,6 +823,7 @@ async function composeFlagshipLabelWithInvoice(pdfBuffer, ctx = {}) {
   // stampBookedDate(page, fontBold, bookedRaw);
   // stampDestinationHeading disabled — prior coords overlapped ORDER REF.
   // stampDestinationHeading(page, font);
+  stampTraxReplacementRemarks(page, font, order);
 
   // Bottom half invoice area (Flaship per_page=2 leaves this blank).
   const midY = height / 2;
