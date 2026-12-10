@@ -148,6 +148,11 @@ function bookingOptionsFromReq(req) {
       req.body?.item_quantity ??
       req.query?.pieces ??
       null,
+    replacementRemarks:
+      req.body?.replacement_remarks ??
+      req.body?.replacementRemarks ??
+      req.query?.replacement_remarks ??
+      null,
   };
 }
 

@@ -332,7 +332,15 @@ class TraxCourier extends BaseCourier {
       item_quantity: qty,
       item_insurance: 0,
       pickup_date: pickupDate,
-      special_instructions: courierRemarksText(order).slice(0, 190),
+      special_instructions: String(
+        (replacement &&
+          (order.replacement_remarks ||
+            order.replacementRemarks ||
+            order.replacement_fields?.replacement_remarks)) ||
+          courierRemarksText(order),
+      )
+        .trim()
+        .slice(0, 190),
       open_shipment:
         order.openShipment === 1 ||
         order.open_shipment === 1 ||

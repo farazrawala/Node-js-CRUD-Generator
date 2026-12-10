@@ -620,6 +620,14 @@ const modelSchema = new mongoose.Schema(
       },
       default: [],
     },
+    /** Trax replacement booking form (orig CN, weight, pieces, remarks). */
+    replacement_fields: {
+      orig_tracking_number: { type: String, default: "" },
+      estimated_weight: { type: Number, default: null },
+      pieces: { type: Number, default: null },
+      replacement_remarks: { type: String, default: "" },
+      open_shipment: { type: Number, default: null },
+    },
     /** Set when the `packed` tag is added. Removing the tag leaves this time in place. */
     packed_timestamp: {
       type: Date,

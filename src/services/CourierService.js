@@ -658,9 +658,22 @@ async function createShipment(orderId, options = {}) {
     }
 
     if (isReplacementBooking) {
+      const replacementRemarks = String(
+        options.replacementRemarks ??
+          options.replacement_remarks ??
+          "",
+      ).trim();
       order.isReplacement = true;
       order.origTrackingNumber = origTrackingNumber;
       order.orig_tracking_number = origTrackingNumber;
+      order.replacement_remarks = replacementRemarks;
+      order.replacement_fields = {
+        orig_tracking_number: origTrackingNumber,
+        estimated_weight: Number(order.weightKg ?? order.weight) || 0.5,
+        pieces: Number(order.pieces) || 1,
+        replacement_remarks: replacementRemarks,
+        open_shipment: order.openShipment === 1 ? 1 : 0,
+      };
     }
 
     const result = await driver.createShipment(order);
@@ -747,9 +760,13 @@ async function createShipment(orderId, options = {}) {
         }
       }
       if (isReplacementBooking) {
-        await mongoose
-          .model("order")
-          .updateOne({ _id: order._id }, { $addToSet: { tags: "replacement" } });
+        await mongoose.model("order").updateOne(
+          { _id: order._id },
+          {
+            $addToSet: { tags: "replacement" },
+            $set: { replacement_fields: order.replacement_fields },
+          },
+        );
       }
       try {
         const updatedOrder = await mongoose
