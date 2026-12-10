@@ -242,6 +242,41 @@ class TraxCourier extends BaseCourier {
     return Number(chosen.id);
   }
 
+  replacementCommentsText(order) {
+    const fields =
+      order?.replacement_fields && typeof order.replacement_fields === "object"
+        ? order.replacement_fields
+        : {};
+    const orig = String(
+      order?.origTrackingNumber ||
+        order?.orig_tracking_number ||
+        fields.orig_tracking_number ||
+        "",
+    ).trim();
+    const weight = fields.estimated_weight ?? order?.weightKg ?? order?.weight;
+    const pieces = fields.pieces ?? order?.pieces;
+    const remarks = String(
+      order?.replacement_remarks ||
+        order?.replacementRemarks ||
+        fields.replacement_remarks ||
+        "",
+    ).trim();
+    const open =
+      Number(fields.open_shipment ?? order?.openShipment ?? order?.open_shipment) ===
+      1;
+    const parts = [];
+    if (orig) parts.push(`Orig CN ${orig}`);
+    if (weight != null && weight !== "" && Number.isFinite(Number(weight))) {
+      parts.push(`${Number(weight)}kg`);
+    }
+    if (pieces != null && pieces !== "" && Number.isFinite(Number(pieces))) {
+      parts.push(`${Number(pieces)} pcs`);
+    }
+    if (open) parts.push("Allow to open");
+    if (remarks) parts.push(remarks);
+    return parts.join(" | ");
+  }
+
   isReplacementOrder(order) {
     if (
       order?.isReplacement === true ||
@@ -332,15 +367,11 @@ class TraxCourier extends BaseCourier {
       item_quantity: qty,
       item_insurance: 0,
       pickup_date: pickupDate,
-      special_instructions: String(
-        (replacement &&
-          (order.replacement_remarks ||
-            order.replacementRemarks ||
-            order.replacement_fields?.replacement_remarks)) ||
-          courierRemarksText(order),
-      )
-        .trim()
-        .slice(0, 190),
+      special_instructions: (() => {
+        const base = String(courierRemarksText(order) || "").trim();
+        const extra = replacement ? this.replacementCommentsText(order) : "";
+        return [base, extra].filter(Boolean).join(" | ").slice(0, 190);
+      })(),
       open_shipment:
         order.openShipment === 1 ||
         order.open_shipment === 1 ||
@@ -369,6 +400,8 @@ class TraxCourier extends BaseCourier {
         );
       }
       body.orig_tracking_number = orig;
+      const comments = this.replacementCommentsText(order);
+      if (comments) body.comments = comments.slice(0, 190);
       return body;
     }
 
