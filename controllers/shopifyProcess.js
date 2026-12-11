@@ -5793,6 +5793,22 @@ async function fulfillShopifyFulfillmentOrders(
   return openOrders.map((fo) => fo.id);
 }
 
+function shopifyE164Phone(raw) {
+  const digits = String(raw || "").replace(/\D/g, "");
+  if (!digits) return "";
+  let local = digits;
+  if (local.startsWith("92") && local.length >= 12) local = local.slice(2);
+  if (local.startsWith("0") && local.length === 11) local = local.slice(1);
+  if (local.length === 10 && local.startsWith("3")) {
+    return `+92${local}`;
+  }
+  if (digits.startsWith("92") && digits.length === 12) return `+${digits}`;
+  if (String(raw || "").trim().startsWith("+") && digits.length >= 10) {
+    return `+${digits}`;
+  }
+  return "";
+}
+
 function shopifyVariantGidFromReference(reference) {
   const raw = String(reference || "").trim();
   const numeric = raw.includes(":") ? raw.split(":").pop() : raw;
@@ -5847,7 +5863,7 @@ async function createShopifyOrderFromPos(graphql, integration, posOrder) {
 
   const fullName = String(posOrder.name || "Customer").trim() || "Customer";
   const [firstName, ...restName] = fullName.split(/\s+/);
-  const phone = String(posOrder.phone || "").trim();
+  const phone = shopifyE164Phone(posOrder.phone);
   const email = String(posOrder.email || "").trim();
   const orderInput = {
     lineItems,
