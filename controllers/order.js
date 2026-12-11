@@ -4289,6 +4289,23 @@ async function order_save(req, res) {
   void maybeQueueWhatsappOnOrderSave(req, orderForMessage);
 
   let vendorOrder = null;
+  let pushOrderQueue = null;
+  try {
+    const { enqueuePushOrderJob } = require("../utils/orderPushQueue");
+    pushOrderQueue = await enqueuePushOrderJob({
+      order: orderForMessage,
+      companyId:
+        coalesceObjectId(orderForMessage?.company_id) ||
+        coalesceObjectId(req.user?.company_id),
+      createdBy: req.user?._id,
+      remarks: "Auto push_order after OMS/POS order_save",
+    });
+  } catch (pushErr) {
+    console.warn(
+      "[order_save] push_order queue failed:",
+      pushErr?.message || pushErr,
+    );
+  }
   try {
     const { syncBuyerOrderToVendor } = require("../utils/vendorOrderSync");
     vendorOrder = await syncBuyerOrderToVendor({

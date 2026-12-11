@@ -98,7 +98,9 @@ async function createPushOrderProcess({
   }
 
   const remoteId = resolveRemoteOrderIdFromPosOrder(order, storeType);
-  if (!remoteId) {
+  // New OMS/POS website orders have no Shopify/Woo id yet. push_order creates
+  // the store order. Tracking still needs an existing remote id.
+  if (!remoteId && action !== "push_order") {
     return { queued: false, reason: "no_remote_order_ref" };
   }
 
