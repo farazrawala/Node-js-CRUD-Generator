@@ -5911,15 +5911,33 @@ async function createShopifyOrderFromPos(graphql, integration, posOrder) {
   }
 
   const legacyId = String(payload.order.legacyResourceId);
+  const beforeStatus = String(posOrder.order_status || "").trim();
   await Order.updateOne(
     { _id: orderId },
     {
       $set: {
         integration_order_id: legacyId,
         description: `shopify:order:${legacyId}`,
+        order_status: "placed",
+        order_website_status: "pending",
       },
     },
   );
+  if (beforeStatus && beforeStatus !== "placed") {
+    try {
+      await recordOrderStatusUpdate({
+        orderId,
+        orderStatus: "placed",
+        companyId: posOrder.company_id,
+        userId: posOrder.updated_by || posOrder.created_by || null,
+      });
+    } catch (statusErr) {
+      console.warn(
+        "[shopify push_order] status history after Shopify create failed:",
+        statusErr?.message || statusErr,
+      );
+    }
+  }
   return { legacyId, name: payload.order.name || `#${legacyId}` };
 }
 

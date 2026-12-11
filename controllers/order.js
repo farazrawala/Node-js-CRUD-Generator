@@ -3791,9 +3791,13 @@ async function order_save(req, res) {
   req.body.lines_subtotal = sumParsedLinesSubtotal(lines);
 
   // Lifecycle default: placed (stock OUT). Ignore legacy "active" confused with record status.
+  // OMS Add order (store + website) stays pending until Shopify/Woo create succeeds.
   const rawLifecycle = String(req.body.order_status || "").trim();
   if (!rawLifecycle || rawLifecycle === "active") {
-    req.body.order_status = "placed";
+    req.body.order_status = req.body.integration_id ? "pending" : "placed";
+  }
+  if (req.body.integration_id && !String(req.body.order_website_status || "").trim()) {
+    req.body.order_website_status = "pending";
   }
 
   const transaction_number = generateTransactionNumber();
