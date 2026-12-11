@@ -3778,6 +3778,14 @@ async function order_save(req, res) {
   delete req.body._id;
   // Unique per company (partial index). Model pre-save assigns next `ORD-####` when absent.
   delete req.body.order_no;
+  // OMS Add order always sends a store (`integration_id`). Those belong on OMS
+  // (`order_type != offline`), not Sales POS. POS checkout does not send a store.
+  if (req.body.integration_id) {
+    const type = String(req.body.order_type || "").trim().toLowerCase();
+    if (!type || type === "offline") {
+      req.body.order_type = "website";
+    }
+  }
   if (clientOrderId) req.body.client_order_id = clientOrderId;
   else delete req.body.client_order_id;
   req.body.lines_subtotal = sumParsedLinesSubtotal(lines);
