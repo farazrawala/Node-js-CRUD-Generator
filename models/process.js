@@ -190,8 +190,93 @@ modelSchema.post("save", function onProcessSaved(doc) {
   syncProcessQueueOnSave(doc).catch((err) => {
     console.warn("[process-queue] sync on save:", err?.message || err);
   });
+  if (doc?.company_id) {
+    scheduleCompanyProcessPrune(doc.company_id);
+  }
 });
 
+modelSchema.index(
+  { company_id: 1, deletedAt: 1, progress: 1, createdAt: 1 },
+  { name: "company_process_prune" },
+);
+
 const MODEL = mongoose.model("process", modelSchema);
+
+/** Visible process rows kept per company (oldest finished rows are soft-deleted). */
+const PROCESS_ROWS_PER_COMPANY = Math.max(
+  1,
+  Number(process.env.PROCESS_ROWS_PER_COMPANY) || 1000,
+);
+
+const FINISHED_PROGRESS = ["completed", "failed", "added_new"];
+const pruneInFlight = new Map();
+const pruneTimers = new Map();
+
+/**
+ * Soft-delete oldest finished process rows so a company stays at most `keep`
+ * visible rows. Active queue rows (not_started / started) are left alone.
+ * @param {import("mongoose").Types.ObjectId|string} companyId
+ * @param {{ keep?: number }} [options]
+ */
+async function pruneCompanyProcessLimit(companyId, options = {}) {
+  const keep = Math.max(1, Number(options.keep) || PROCESS_ROWS_PER_COMPANY);
+  if (!companyId) return { pruned: 0, keep };
+
+  const key = String(companyId);
+  if (pruneInFlight.has(key)) return pruneInFlight.get(key);
+
+  const run = (async () => {
+    try {
+      const filter = { company_id: companyId, deletedAt: null };
+      const total = await MODEL.countDocuments(filter);
+      if (total <= keep) return { pruned: 0, keep, total };
+
+      const excess = total - keep;
+      const victims = await MODEL.find({
+        ...filter,
+        progress: { $in: FINISHED_PROGRESS },
+      })
+        .sort({ createdAt: 1, _id: 1 })
+        .limit(excess)
+        .select("_id")
+        .lean();
+
+      if (!victims.length) return { pruned: 0, keep, total };
+
+      const ids = victims.map((row) => row._id);
+      await MODEL.updateMany(
+        { _id: { $in: ids } },
+        { $set: { deletedAt: new Date(), status: "inactive" } },
+      );
+      return { pruned: ids.length, keep, total };
+    } finally {
+      pruneInFlight.delete(key);
+    }
+  })();
+
+  pruneInFlight.set(key, run);
+  return run;
+}
+
+/** Debounce prune so bulk creates only clean up once per company. */
+function scheduleCompanyProcessPrune(companyId, delayMs = 2000) {
+  if (!companyId) return;
+  const key = String(companyId);
+  if (pruneTimers.has(key)) return;
+  const timer = setTimeout(() => {
+    pruneTimers.delete(key);
+    pruneCompanyProcessLimit(companyId).catch((err) => {
+      console.warn(
+        "[process] company row prune failed:",
+        err?.message || err,
+      );
+    });
+  }, Math.max(0, Number(delayMs) || 0));
+  pruneTimers.set(key, timer);
+}
+
+MODEL.pruneCompanyProcessLimit = pruneCompanyProcessLimit;
+MODEL.scheduleCompanyProcessPrune = scheduleCompanyProcessPrune;
+MODEL.PROCESS_ROWS_PER_COMPANY = PROCESS_ROWS_PER_COMPANY;
 
 module.exports = MODEL;

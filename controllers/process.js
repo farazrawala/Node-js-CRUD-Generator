@@ -1235,10 +1235,14 @@ async function runQueueWorker(req, res) {
 
 async function getQueueWorkerStatus(req, res) {
   const { getWorkerStatus } = require("../utils/processQueueWorker");
+  const companyId = req.query?.company_id || req.params?.companyId || null;
+  if (companyId && typeof ProcessModel.scheduleCompanyProcessPrune === "function") {
+    ProcessModel.scheduleCompanyProcessPrune(companyId);
+  }
   return res.status(200).json({
     success: true,
     data: await getWorkerStatus({
-      companyId: req.query?.company_id || req.params?.companyId || null,
+      companyId,
     }),
   });
 }
