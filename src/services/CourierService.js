@@ -1687,6 +1687,39 @@ function liveTrackingHistory(result) {
     .filter(Boolean);
 }
 
+/**
+ * Latest matching scan time from live tracking (e.g. Delivered → 2026-12-10T13:03:29.000Z).
+ * @param {object} result
+ * @param {(status: string) => boolean} matchStatus
+ * @returns {Date|null}
+ */
+function findTrackingActivityTime(result, matchStatus) {
+  const rows = liveTrackingHistory(result);
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const status = String(rows[i]?.status || rows[i]?.description || "").trim();
+    if (!matchStatus(status)) continue;
+    const rawTime = rows[i]?.time || rows[i]?.event_time;
+    if (!rawTime) continue;
+    const date = rawTime instanceof Date ? rawTime : new Date(rawTime);
+    if (!Number.isNaN(date.getTime())) return date;
+  }
+  return null;
+}
+
+function isDeliveredCourierStatus(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return false;
+  if (/^delivered$/i.test(raw) || /^DELIVERED$/i.test(raw)) return true;
+  return mapCourierStatusToOrderStatus(raw) === "delivered";
+}
+
+function isReturnedCourierStatus(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return false;
+  if (/^returned$/i.test(raw) || /^RETURN/i.test(raw)) return true;
+  return mapCourierStatusToOrderStatus(raw) === "return";
+}
+
 function parseStoredTrackingDetails(value) {
   if (value == null || value === "") return null;
   if (typeof value !== "string") return value;
@@ -1887,6 +1920,20 @@ async function persistOrderTracking(shipment, result) {
   if (exactCourierStatus && exactCourierStatus !== previousExactStatus) {
     update.exact_courier_status = exactCourierStatus;
     update.last_tracking_activity_sync = new Date();
+  }
+  const exactForTimestamps = exactCourierStatus || previousExactStatus;
+  if (isDeliveredCourierStatus(exactForTimestamps)) {
+    const deliveredAt = findTrackingActivityTime(result, (status) =>
+      isDeliveredCourierStatus(status),
+    );
+    if (deliveredAt) update.delivered_timestamp = deliveredAt;
+  } else if (isReturnedCourierStatus(exactForTimestamps)) {
+    const returnedAt = findTrackingActivityTime(
+      result,
+      (status) =>
+        isReturnedCourierStatus(status) || /return/i.test(String(status || "")),
+    );
+    if (returnedAt) update.returned_timestamp = returnedAt;
   }
   const previousTrackingStatus = String(order?.tracking_status || "").trim();
   const nextTrackingStatus = lastStatus ? String(lastStatus) : "";

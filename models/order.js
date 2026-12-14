@@ -635,6 +635,31 @@ const modelSchema = new mongoose.Schema(
       default: null,
       field_name: "Packed Timestamp",
     },
+    /** Set when the order is marked delivered. */
+    delivered_timestamp: {
+      type: Date,
+      default: null,
+      field_name: "Delivered Timestamp",
+    },
+    /** Set when the order is marked returned. */
+    returned_timestamp: {
+      type: Date,
+      default: null,
+      field_name: "Returned Timestamp",
+    },
+    /** Set when the `return_received` tag is added. Removing the tag leaves this time in place. */
+    returned_received_timestamp: {
+      type: Date,
+      default: null,
+      field_name: "Returned Received Timestamp",
+    },
+    /** User who marked return received. */
+    return_received_by: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "user",
+      default: null,
+      field_name: "Return Received By",
+    },
     order_status: {
       type: String,
       enum: {
