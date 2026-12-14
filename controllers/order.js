@@ -9096,12 +9096,89 @@ async function order_sync_critical_tag(req, res) {
   });
 }
 
+/**
+ * GET /api/order/public-stale-tracking-orders
+ * No auth. Orders whose last_tracking_sync is at least `hours` old (default 3).
+ * Query: hours, company_id, include_never_synced, require_tracking_number, page, limit
+ */
+async function getPublicStaleTrackingOrders(req, res) {
+  try {
+    const hoursRaw = req.query?.hours ?? req.query?.last_tracking_sync_older_than_hours ?? 3;
+    const hours = Number(hoursRaw);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 24 * 365) {
+      return res.status(400).json({
+        success: false,
+        message: "hours must be a number between 1 and 8760.",
+      });
+    }
+
+    const page = Math.max(1, Number(req.query?.page) || 1);
+    const limit = Math.min(500, Math.max(1, Number(req.query?.limit) || 100));
+    const skip = (page - 1) * limit;
+    const before = new Date(Date.now() - hours * 60 * 60 * 1000);
+    const includeNeverSynced = ["1", "true", "yes"].includes(
+      String(req.query?.include_never_synced || "").trim().toLowerCase(),
+    );
+
+    const filter = {
+      status: "active",
+      deletedAt: null,
+      ...(includeNeverSynced
+        ? {
+            $or: [
+              { last_tracking_sync: null },
+              { last_tracking_sync: { $lte: before } },
+            ],
+          }
+        : { last_tracking_sync: { $ne: null, $lte: before } }),
+      ...buildRequireTrackingNumberFilter({
+        require_tracking_number:
+          req.query?.require_tracking_number == null
+            ? "1"
+            : req.query.require_tracking_number,
+      }),
+    };
+
+    const companyId = coalesceObjectId(req.query?.company_id);
+    if (companyId) filter.company_id = companyId;
+
+    const [total, rows] = await Promise.all([
+      Order.countDocuments(filter),
+      Order.find(filter)
+        .sort({ last_tracking_sync: 1, _id: 1 })
+        .skip(skip)
+        .limit(limit)
+        .select(
+          "_id order_no company_id courier_tracking_number tracking_number exact_courier_status tracking_status order_status last_tracking_sync last_tracking_activity_sync last_courier_activity",
+        )
+        .lean(),
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      hours,
+      cutoff: before.toISOString(),
+      page,
+      limit,
+      total,
+      count: rows.length,
+      data: rows,
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err?.message || "Failed to list stale tracking orders.",
+    });
+  }
+}
+
 module.exports = {
   // orderCreate,
   // orderUpdate,
   getSuspectedDuplicateOrders,
   invoiceUpdate,
   getOrderByOrderNo,
+  getPublicStaleTrackingOrders,
   order_save,
   order_update,
   order_update_status,

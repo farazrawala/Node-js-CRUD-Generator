@@ -188,6 +188,7 @@ const {
   getOnlineOrders,
   getDeletedOrders,
   getOrderByOrderNo,
+  getPublicStaleTrackingOrders,
   findProfitByOrderItem,
   findSales,
   findTotalSalesByOrder,
@@ -1180,6 +1181,10 @@ router.get("/purchase_return/purchases", findPurchaseReturnPurchases);
 router.get("/order/total-sales-current-month", findTotalSalesByOrder);
 router.get("/order/get-order-by-order-no/:id", getOrderByOrderNo);
 router.get("/order/public-get-order-by-order-no/:id", getOrderByOrderNo);
+router.get(
+  "/order/public-stale-tracking-orders",
+  getPublicStaleTrackingOrders,
+);
 router.patch("/order/invoice-update/:id", invoiceUpdate);
 router.post("/payment_receipt/save", paymentReceiptCreate);
 router.patch("/payment_receipt/update_receipt/:id", paymentReceiptUpdate);
