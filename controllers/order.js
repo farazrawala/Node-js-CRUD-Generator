@@ -7627,6 +7627,12 @@ async function order_update_status(req, res) {
     if (actorUserId) {
       $set.updated_by = actorUserId;
     }
+    if (
+      String(nextStatus).toLowerCase() === "delivered" &&
+      !existingOrder.delivered_timestamp
+    ) {
+      $set.delivered_timestamp = new Date();
+    }
 
     const previousStatus = String(existingOrder.order_status || "").trim();
     const updateDoc = { $set };
