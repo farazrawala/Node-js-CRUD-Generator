@@ -2655,6 +2655,7 @@ async function importDarazOrderToPos(remoteOrder, ctx) {
     orderStatus: order.order_status || "placed",
     companyId,
     userId: orderPayload.created_by,
+    source: "import",
   });
 
   for (const item of orderItemsPayload) {

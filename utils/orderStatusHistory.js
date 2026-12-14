@@ -2,6 +2,27 @@ const OrderStatusUpdates = require("../models/order_status_updates");
 const { coalesceObjectId } = require("./modelHelper");
 const { invalidateModuleListCaches } = require("./redisCache");
 
+const ORDER_STATUS_CHANGE_SOURCES = new Set([
+  "oms",
+  "shopify",
+  "woocommerce",
+  "daraz",
+  "courier",
+  "import",
+  "system",
+]);
+
+function normalizeOrderStatusChangeSource(source) {
+  const value = String(source || "")
+    .trim()
+    .toLowerCase();
+  if (!value) return undefined;
+  if (value === "user" || value === "pos" || value === "manual") return "oms";
+  if (value === "woo" || value === "woocommerce") return "woocommerce";
+  if (ORDER_STATUS_CHANGE_SOURCES.has(value)) return value;
+  return "system";
+}
+
 /**
  * Insert one `order_status_updates` row and invalidate list caches for the tenant.
  * @param {{
@@ -9,6 +30,7 @@ const { invalidateModuleListCaches } = require("./redisCache");
  *   orderStatus: string,
  *   companyId: string|import("mongoose").Types.ObjectId,
  *   userId?: string|import("mongoose").Types.ObjectId|null,
+ *   source?: string|null,
  *   mongoSession?: import("mongoose").ClientSession|null,
  * }} params
  */
@@ -17,6 +39,7 @@ async function recordOrderStatusUpdate({
   orderStatus,
   companyId,
   userId = null,
+  source = null,
   mongoSession = null,
 }) {
   const oid = coalesceObjectId(orderId);
@@ -29,6 +52,7 @@ async function recordOrderStatusUpdate({
   }
 
   const actor = coalesceObjectId(userId) || undefined;
+  const changeSource = normalizeOrderStatusChangeSource(source);
   const sessOpts = mongoSession ? { session: mongoSession } : {};
 
   const [created] = await OrderStatusUpdates.create(
@@ -37,6 +61,7 @@ async function recordOrderStatusUpdate({
         order_id: oid,
         order_status: status,
         company_id: cid,
+        ...(changeSource ? { source: changeSource } : {}),
         created_by: actor,
         updated_by: actor,
         status: "active",
@@ -64,6 +89,7 @@ async function recordOrderStatusUpdate({
  *   orderStatus: string,
  *   companyId: string|import("mongoose").Types.ObjectId,
  *   userId?: string|import("mongoose").Types.ObjectId|null,
+ *   source?: string|null,
  * }>} rows
  * @param {import("mongoose").ClientSession|null} [mongoSession]
  */
@@ -77,10 +103,12 @@ async function recordOrderStatusUpdates(rows = [], mongoSession = null) {
     if (!oid || !cid || !status) continue;
     companyIdForCache = cid;
     const actor = coalesceObjectId(row.userId ?? row.created_by) || undefined;
+    const changeSource = normalizeOrderStatusChangeSource(row.source);
     docs.push({
       order_id: oid,
       order_status: status,
       company_id: cid,
+      ...(changeSource ? { source: changeSource } : {}),
       created_by: actor,
       updated_by: actor,
       status: "active",
@@ -106,6 +134,8 @@ async function recordOrderStatusUpdates(rows = [], mongoSession = null) {
 }
 
 module.exports = {
+  ORDER_STATUS_CHANGE_SOURCES: [...ORDER_STATUS_CHANGE_SOURCES],
+  normalizeOrderStatusChangeSource,
   recordOrderStatusUpdate,
   recordOrderStatusUpdates,
 };

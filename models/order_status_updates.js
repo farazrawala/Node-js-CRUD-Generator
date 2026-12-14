@@ -10,6 +10,24 @@ const modelSchema = new mongoose.Schema(
     order_status: {
       type: String,
     },
+    /**
+     * Who/what drove this status change (not only which user id was stamped).
+     * Shopify/Woo sync jobs often run as the Admin who queued them, so `created_by`
+     * alone cannot tell store sync apart from a manual OMS click.
+     */
+    source: {
+      type: String,
+      enum: [
+        "oms",
+        "shopify",
+        "woocommerce",
+        "daraz",
+        "courier",
+        "import",
+        "system",
+      ],
+      field_name: "Change Source",
+    },
 
     // default fields
     company_id: {

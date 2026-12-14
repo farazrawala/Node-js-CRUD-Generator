@@ -1356,11 +1356,20 @@ async function backfillPosOrderLinesIfEmpty(existing, remoteOrder, store, ctx) {
   await Order.updateOne({ _id: existing._id }, { $set: patch });
 
   if (nextStatus !== String(existing.order_status || "").trim()) {
+    const storeKey = String(store || "").trim().toLowerCase();
     await recordOrderStatusUpdate({
       orderId: existing._id,
       orderStatus: nextStatus,
       companyId,
       userId: process?.created_by?._id || process?.created_by,
+      source:
+        storeKey === "shopify"
+          ? "shopify"
+          : storeKey === "woocommerce" || storeKey === "woo"
+            ? "woocommerce"
+            : storeKey === "daraz"
+              ? "daraz"
+              : "import",
     });
   }
 
@@ -1925,11 +1934,20 @@ async function updatePosOrderFromRemote(existing, remoteOrder, store, ctx) {
   // not put the tag back after someone removed it in OMS.
 
   if (patch.order_status && patch.order_status !== previousStatus) {
+    const storeKey = String(store || "").trim().toLowerCase();
     await recordOrderStatusUpdate({
       orderId: existing._id,
       orderStatus: patch.order_status,
       companyId: header.company_id,
       userId: header.customerResolve?.createdBy,
+      source:
+        storeKey === "shopify"
+          ? "shopify"
+          : storeKey === "woocommerce" || storeKey === "woo"
+            ? "woocommerce"
+            : storeKey === "daraz"
+              ? "daraz"
+              : "system",
     });
   }
 

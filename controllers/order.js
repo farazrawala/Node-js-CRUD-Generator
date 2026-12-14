@@ -4103,6 +4103,7 @@ async function order_save(req, res) {
         ).trim() || "placed",
       companyId: companyIdForMovement,
       userId: actorUserId,
+      source: "oms",
       mongoSession,
     });
   };
@@ -4947,6 +4948,7 @@ async function order_update(req, res) {
           coalesceObjectId(response?.data?.company_id) ||
           coalesceObjectId(req.user?.company_id),
         userId: coalesceObjectId(req.user?._id),
+        source: "oms",
         mongoSession,
       });
     }
@@ -7696,6 +7698,7 @@ async function order_update_status(req, res) {
       orderStatus: nextStatus,
       companyId,
       userId: actorUserId,
+      source: "oms",
       mongoSession,
     });
   };

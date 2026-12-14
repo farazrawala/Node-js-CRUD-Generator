@@ -2100,6 +2100,7 @@ async function persistOrderTracking(shipment, result) {
         orderId: shipment.order_id,
         orderStatus: mappedOrderStatus,
         companyId: order.company_id || shipment.company_id,
+        source: "courier",
       });
     } catch (err) {
       courierLogger.apiError({
@@ -2273,6 +2274,7 @@ async function revertOrderStatusAfterShipmentCancel(shipment) {
     orderId: order._id,
     orderStatus: nextStatus,
     companyId,
+    source: "courier",
   });
 
   // Tell the store: the fulfillment carrying the cancelled CN is cancelled there too.
