@@ -9099,7 +9099,8 @@ async function order_sync_critical_tag(req, res) {
 /**
  * GET /api/order/public-stale-tracking-orders
  * No auth. Orders whose last_tracking_sync is at least `hours` old (default 3).
- * Query: hours, company_id, include_never_synced, require_tracking_number, page, limit
+ * Query: hours, company_id, include_never_synced, require_tracking_number,
+ * page, limit, process=1 (queue fetch_courier_status for each returned order)
  */
 async function getPublicStaleTrackingOrders(req, res) {
   try {
@@ -9118,6 +9119,9 @@ async function getPublicStaleTrackingOrders(req, res) {
     const before = new Date(Date.now() - hours * 60 * 60 * 1000);
     const includeNeverSynced = ["1", "true", "yes"].includes(
       String(req.query?.include_never_synced || "").trim().toLowerCase(),
+    );
+    const queueProcesses = ["1", "true", "yes"].includes(
+      String(req.query?.process || "").trim().toLowerCase(),
     );
 
     const filter = {
@@ -9156,6 +9160,88 @@ async function getPublicStaleTrackingOrders(req, res) {
         .lean(),
     ]);
 
+    let processResult = null;
+    if (queueProcesses && rows.length) {
+      const ProcessModel = require("../models/process");
+      const { enqueueProcess } = require("../utils/processQueue");
+      const created = [];
+      const skipped = [];
+      const failed = [];
+
+      for (const order of rows) {
+        const orderId = order._id;
+        const rowCompanyId = coalesceObjectId(order.company_id);
+        if (!orderId || !rowCompanyId) {
+          failed.push({
+            order_id: orderId || null,
+            error: "order_id and company_id are required",
+          });
+          continue;
+        }
+
+        try {
+          const pending = await ProcessModel.findOne({
+            order_id: orderId,
+            action: "fetch_courier_status",
+            company_id: rowCompanyId,
+            progress: { $in: ["not_started", "started"] },
+            deletedAt: null,
+          })
+            .select("_id")
+            .lean();
+          if (pending) {
+            skipped.push({
+              order_id: orderId,
+              process_id: pending._id,
+              reason: "already_queued",
+            });
+            continue;
+          }
+
+          const cn =
+            order.courier_tracking_number || order.tracking_number || "";
+          const doc = await ProcessModel.create({
+            order_id: orderId,
+            action: "fetch_courier_status",
+            company_id: rowCompanyId,
+            status: "active",
+            progress: "not_started",
+            priority: 50,
+            limit: 1,
+            page: 1,
+            offset: 0,
+            count: 0,
+            hits: 0,
+            remarks: cn
+              ? `Stale tracking queue for ${order.order_no || orderId} (${cn})`
+              : `Stale tracking queue for ${order.order_no || orderId}`,
+          });
+          const queueResult = await enqueueProcess(doc);
+          created.push({
+            order_id: orderId,
+            process_id: doc._id,
+            queued: Boolean(queueResult?.queued),
+          });
+        } catch (err) {
+          failed.push({
+            order_id: orderId,
+            error: err?.message || "Failed to queue process",
+          });
+        }
+      }
+
+      processResult = {
+        queued: true,
+        action: "fetch_courier_status",
+        created: created.length,
+        skipped: skipped.length,
+        failed: failed.length,
+        created_rows: created,
+        skipped_rows: skipped,
+        failed_rows: failed,
+      };
+    }
+
     return res.status(200).json({
       success: true,
       hours,
@@ -9164,6 +9250,7 @@ async function getPublicStaleTrackingOrders(req, res) {
       limit,
       total,
       count: rows.length,
+      process: processResult,
       data: rows,
     });
   } catch (err) {
