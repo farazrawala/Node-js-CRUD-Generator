@@ -13,6 +13,7 @@ const { listCourierTypes } = require("../../models/courier");
 const CourierStatus = require("../models/courier_status.model");
 const { normalizeProviderKey } = require("../couriers/constants");
 const { emailTrackingSyncSummary } = require("../utils/trackingSyncSummaryMail");
+const { handleImageUpload } = require("../../utils/modelHelper");
 
 function companyIdFromReq(req) {
   return (
@@ -153,6 +154,10 @@ function bookingOptionsFromReq(req) {
       req.body?.replacementRemarks ??
       req.query?.replacement_remarks ??
       null,
+    replacementItemImage:
+      req.body?.replacement_item_image ??
+      req.body?.replacementItemImage ??
+      null,
   };
 }
 
@@ -192,10 +197,30 @@ async function createShipment(req, res) {
       });
     }
 
-    const result = await CourierService.createShipment(
-      orderId,
-      bookingOptionsFromReq(req),
-    );
+    let replacementItemImage = null;
+    try {
+      const uploaded = await handleImageUpload(
+        req,
+        "replacement_item_image",
+        "order",
+        orderId,
+        { companyId: companyIdFromReq(req) },
+      );
+      replacementItemImage = Array.isArray(uploaded) ? uploaded[0] : uploaded;
+    } catch (uploadErr) {
+      return res.status(400).json({
+        success: false,
+        error: uploadErr.message || "Failed to save replacement item image",
+        code: "VALIDATION_ERROR",
+      });
+    }
+
+    const bookingOptions = bookingOptionsFromReq(req);
+    const result = await CourierService.createShipment(orderId, {
+      ...bookingOptions,
+      replacementItemImage:
+        replacementItemImage || bookingOptions.replacementItemImage,
+    });
 
     return res.status(result.queued ? 202 : 201).json(result);
   } catch (err) {

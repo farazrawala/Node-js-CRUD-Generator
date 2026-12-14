@@ -627,6 +627,7 @@ const modelSchema = new mongoose.Schema(
       pieces: { type: Number, default: null },
       replacement_remarks: { type: String, default: "" },
       open_shipment: { type: Number, default: null },
+      replacement_item_image: { type: String, default: "" },
     },
     /** Set when the `packed` tag is added. Removing the tag leaves this time in place. */
     packed_timestamp: {

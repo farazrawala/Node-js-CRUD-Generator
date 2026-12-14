@@ -667,12 +667,18 @@ async function createShipment(orderId, options = {}) {
       order.origTrackingNumber = origTrackingNumber;
       order.orig_tracking_number = origTrackingNumber;
       order.replacement_remarks = replacementRemarks;
+      const replacementItemImage = String(
+        options.replacementItemImage ??
+          options.replacement_item_image ??
+          "",
+      ).trim();
       order.replacement_fields = {
         orig_tracking_number: origTrackingNumber,
         estimated_weight: Number(order.weightKg ?? order.weight) || 0.5,
         pieces: Number(order.pieces) || 1,
         replacement_remarks: replacementRemarks,
         open_shipment: order.openShipment === 1 ? 1 : 0,
+        replacement_item_image: replacementItemImage,
       };
     }
 
@@ -2557,6 +2563,10 @@ async function printLabel(orderId, options = {}) {
               "",
             open_shipment:
               existingFields.open_shipment ?? req.open_shipment ?? null,
+            replacement_item_image:
+              existingFields.replacement_item_image ||
+              req.replacement_item_image ||
+              "",
           },
         };
         const stamped = await composeFlagshipLabelWithInvoice(pdfBuf, {
