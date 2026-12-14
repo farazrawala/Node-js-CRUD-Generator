@@ -306,6 +306,7 @@ const PROCESS_ACTIONS = new Set([
   "pull_order",
   "push_order",
   "push_order_tracking",
+  "fetch_courier_status",
   "queue_bigcommerce_product_reset",
   "apply_bigcommerce_product_reset",
 ]);
@@ -358,6 +359,9 @@ function validateProcessRow(row) {
   }
   if (row.action === "push_order_tracking" && !row.order_id) {
     return "order_id is required for push_order_tracking.";
+  }
+  if (row.action === "fetch_courier_status" && !row.order_id) {
+    return "order_id is required for fetch_courier_status.";
   }
   if (row.action === "queue_bigcommerce_product_reset" && !row.product_id) {
     return "product_id is required for queue_bigcommerce_product_reset.";
@@ -950,6 +954,11 @@ function processQueueFormSchema(req, res) {
         order_id: "69150abcdef012345678901234",
         priority: 50,
       },
+      fetch_courier_status_single: {
+        action: "fetch_courier_status",
+        order_id: "69150abcdef012345678901234",
+        priority: 50,
+      },
       pull_order_batch: {
         integration_id: "6789abcdef012345678901234",
         action: "pull_order",
@@ -986,6 +995,68 @@ async function execute_process(req, res) {
       });
     }
     throw err;
+  }
+}
+
+/**
+ * Live-fetch courier tracking for process.order_id and persist OMS status fields.
+ * Does not need a store integration_id.
+ */
+async function fetch_courier_status(req, res, process) {
+  const orderId =
+    coalesceObjectId(process?.order_id?._id || process?.order_id) ||
+    coalesceObjectId(req.query?.order_id) ||
+    coalesceObjectId(req.body?.order_id);
+  if (!orderId) {
+    const msg =
+      "Order is required for fetch_courier_status. Set order_id on the process.";
+    await markProcessOutcome(process._id, "failed", msg);
+    return res.status(400).json({
+      success: false,
+      message: msg,
+      process_id: process._id,
+    });
+  }
+
+  const companyId =
+    coalesceObjectId(process?.company_id?._id || process?.company_id) ||
+    coalesceObjectId(req.user?.company_id) ||
+    null;
+
+  try {
+    const CourierService = require("../src/services/CourierService");
+    const result = await CourierService.getTracking(orderId, {
+      companyId,
+      includeRaw: false,
+    });
+    const statusLabel =
+      result?.exact_courier_status ||
+      result?.tracking_status ||
+      result?.status ||
+      "unknown";
+    const cn = result?.tracking_number || "";
+    const orderNo =
+      result?.order_no ||
+      process?.order_id?.order_no ||
+      String(orderId);
+    const remarks = cn
+      ? `Courier status for ${orderNo} (${cn}): ${statusLabel}`
+      : `Courier status for ${orderNo}: ${statusLabel}`;
+    await markProcessOutcome(process._id, "completed", remarks);
+    return res.status(200).json({
+      success: true,
+      message: remarks,
+      process_id: process._id,
+      data: result,
+    });
+  } catch (err) {
+    const msg = extractProcessErrorMessage(err) || "Courier status fetch failed.";
+    await markProcessOutcome(process._id, "failed", msg);
+    return res.status(err.httpStatus || err.status || 500).json({
+      success: false,
+      message: msg,
+      process_id: process._id,
+    });
   }
 }
 
@@ -1132,6 +1203,9 @@ async function runProcessAction(req, res, process) {
         shopify: shopifyProcess.push_order_tracking,
         daraz: darazHandler("push_order_tracking"),
       });
+    }
+    case "fetch_courier_status": {
+      return fetch_courier_status(req, res, process);
     }
     case "queue_bigcommerce_product_reset": {
       return queue_bigcommerce_product_reset(req, res, process);

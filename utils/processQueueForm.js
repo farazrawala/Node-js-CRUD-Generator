@@ -38,6 +38,7 @@ const PROCESS_QUEUE_FORM_FIELDS = {
       "pull_order",
       "push_order",
       "push_order_tracking",
+      "fetch_courier_status",
       "queue_bigcommerce_product_reset",
       "apply_bigcommerce_product_reset",
     ],
@@ -55,14 +56,20 @@ const PROCESS_QUEUE_FORM_FIELDS = {
   category_id: { type: "string", note: "single sync_category job" },
   brand_id: { type: "string", note: "single sync_brand job" },
   product_id: { type: "string", note: "single sync_product job" },
-  order_id: { type: "string", note: "single push_order / push_order_tracking / pull_order job" },
+  order_id: {
+    type: "string",
+    note: "single push_order / push_order_tracking / pull_order / fetch_courier_status job",
+  },
   category_ids: {
     type: "string|string[]",
     note: "comma-separated, JSON array, or repeat field",
   },
   brand_ids: { type: "string|string[]" },
   product_ids: { type: "string|string[]" },
-  order_ids: { type: "string|string[]", note: "bulk push_order / push_order_tracking jobs" },
+  order_ids: {
+    type: "string|string[]",
+    note: "bulk push_order / push_order_tracking / fetch_courier_status jobs",
+  },
   items: { type: "json string", note: "advanced bulk rows" },
 };
 

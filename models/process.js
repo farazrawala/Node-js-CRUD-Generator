@@ -27,32 +27,42 @@ const modelSchema = new mongoose.Schema(
       ref: "order",
       field_name: "Order",
     },
+    /**
+     * Queue job type. Worker runs execute-process for each row.
+     * fetch_* / pull_* = store → POS. sync_* / push_* = POS → store.
+     */
     action: {
       type: String,
       required: true,
       enum: [
-        "fetch_products",
-        "fetch_product",
-        "sync_product",
-        "delete_product",
+        // Products
+        "fetch_products", // Alias of fetch_product: import product page(s) from the store.
+        "fetch_product", // Import product(s) from the store into POS.
+        "sync_product", // Push one POS product to the store.
+        "delete_product", // Delete the linked product on the store.
 
-        "fetch_category",
-        "sync_category",
-        "delete_category",
+        // Categories
+        "fetch_category", // Import categories from the store into POS.
+        "sync_category", // Push one POS category to the store.
+        "delete_category", // Delete the linked category on the store.
 
-        "fetch_brand",
-        "sync_brand",
-        "delete_brand",
+        // Brands
+        "fetch_brand", // Import brands from the store into POS.
+        "sync_brand", // Push one POS brand to the store.
+        "delete_brand", // Delete the linked brand on the store.
 
-        "fetch_order",
-        "fetch_latest_order",
-        "pull_order",
-        "push_order",
-        "push_order_tracking",
-        "delete_order",
+        // Orders
+        "fetch_order", // Import order page(s) from the store into POS.
+        "fetch_latest_order", // Recurring pull of recent store orders (uses next_run_at).
+        "pull_order", // Refresh an existing POS order from the store.
+        "push_order", // Push one POS order (status/fields) back to the store.
+        "push_order_tracking", // Push shipment / tracking status for one order to the store.
+        "delete_order", // Delete the linked order on the store.
+        "fetch_courier_status", // Live-fetch courier tracking for one order and update OMS status fields.
 
-        "queue_bigcommerce_product_reset",
-        "apply_bigcommerce_product_reset",
+        // BigCommerce product reset (two-step)
+        "queue_bigcommerce_product_reset", // Enqueue reset work for a BigCommerce product.
+        "apply_bigcommerce_product_reset", // Apply the queued BigCommerce product reset.
       ],
       field_name: "Action",
     },
