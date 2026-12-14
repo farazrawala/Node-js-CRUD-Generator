@@ -2967,6 +2967,25 @@ function buildOrderListSortFromQuery(query = {}, fallback = { createdAt: -1 }) {
 }
 
 /**
+ * OMS displays store refs as shp-1960 / wp-1960 / drz-1960 / #1960, but orders
+ * store the bare integration_order_id. Map the display form back before search.
+ */
+function normalizeOrderListSearchTerm(search) {
+  const t = String(search || "").trim();
+  if (!t) return t;
+  const prefixed = t.match(/^(?:shp|wp|drz)[-:\s]+(.+)$/i);
+  if (prefixed) {
+    const bare = String(prefixed[1] || "").replace(/^#/, "").trim();
+    return bare || t;
+  }
+  if (t.startsWith("#") && t.length > 1) {
+    const bare = t.slice(1).trim();
+    return bare || t;
+  }
+  return t;
+}
+
+/**
  * Shared list: active orders + line items (same response as get-order-by-order-item).
  * Query: optional `startDate` / `endDate` (or `from` / `to`, `start_date` / `end_date`) on order `createdAt`.
  * Optional `sortBy` / `sortOrder` (whitelisted Order fields; default createdAt desc).
@@ -2980,6 +2999,10 @@ async function getOrdersWithItems(
   extraFilter = {},
   { deletedOnly = false } = {},
 ) {
+  if (req.query && req.query.search != null) {
+    req.query.search = normalizeOrderListSearchTerm(req.query.search);
+  }
+
   const dateResolved = resolveReportCreatedAtFilter(req.query || {}, false);
   if (dateResolved.error) {
     return res.status(dateResolved.error.status).json(dateResolved.error.body);
