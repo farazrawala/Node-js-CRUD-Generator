@@ -9123,6 +9123,8 @@ async function getPublicStaleTrackingOrders(req, res) {
     const filter = {
       status: "active",
       deletedAt: null,
+      order_status: { $ne: "delivered" },
+      exact_courier_status: { $not: /^delivered$/i },
       ...(includeNeverSynced
         ? {
             $or: [
