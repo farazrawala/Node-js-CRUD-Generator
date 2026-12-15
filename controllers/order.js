@@ -2380,6 +2380,16 @@ async function applyOrderDeleteInventoryRestore({
       logUrl,
     });
     if (!alertResult.success) {
+      // Stock alerts only look up active products. Order delete / status restore
+      // must still reverse inventory when cart SKUs were later marked inactive.
+      if (
+        alertResult.type === "not_found" ||
+        /its status is ["']?inactive["']?/i.test(
+          String(alertResult.message || alertResult.details || ""),
+        )
+      ) {
+        continue;
+      }
       throwStockAlertFailure(alertResult);
     }
   }
