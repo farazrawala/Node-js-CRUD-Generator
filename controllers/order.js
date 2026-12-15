@@ -2199,6 +2199,18 @@ async function applyOrderOutboundLines({
   const failedAlerts = [];
   for (const alertResult of alertResults) {
     if (alertResult.success) continue;
+    // Stock alerts only look up active products. When inactive cart SKUs are
+    // explicitly allowed (OMS status transition / duplicate), skip those
+    // not-found failures so stock deduction is not rolled back.
+    if (
+      allowInactiveProducts &&
+      (alertResult.type === "not_found" ||
+        /its status is ["']?inactive["']?/i.test(
+          String(alertResult.message || alertResult.details || ""),
+        ))
+    ) {
+      continue;
+    }
     const lineNumber = lineNumberByProductId.get(
       String(alertResult.product_id || ""),
     );
