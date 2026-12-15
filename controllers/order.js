@@ -2967,6 +2967,21 @@ function buildNoLabelPrintFilter(query = {}) {
   };
 }
 
+/**
+ * `?payment_not_received=1`: courier-delivered orders that are not tagged
+ * `payment_received` yet (settlement still outstanding).
+ */
+function buildPaymentNotReceivedFilter(query = {}) {
+  const on = ["1", "true", "yes"].includes(
+    String(query?.payment_not_received || "").trim().toLowerCase(),
+  );
+  if (!on) return {};
+  return {
+    ...buildExactCourierStatusFilter("delivered"),
+    tags: { $nin: ["payment_received"] },
+  };
+}
+
 /** Courier sync queue: delivered orders do not need another tracking sync. */
 function buildExcludeDeliveredFilter(query = {}) {
   const on = ["1", "true", "yes"].includes(
@@ -3138,6 +3153,7 @@ async function getOrdersWithItems(
     ...buildRequireTrackingNumberFilter(req.query),
     ...buildExcludeDeliveredFilter(req.query),
     ...buildNoLabelPrintFilter(req.query),
+    ...buildPaymentNotReceivedFilter(req.query),
   };
   const populate = buildPopulateFromQuery(req.query || {}, "order");
   if (
