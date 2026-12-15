@@ -9300,11 +9300,11 @@ async function order_mark_return_received(req, res) {
  * POST /api/order/shipment-payment-by-tracking
  * Body: {
  *   tracking_no,
- *   shipping_charges,
- *   shipping_charges_gst?,
- *   cash_handling_fee?
+ *   order_shipment_cost,
+ *   order_shipment_period?,
+ *   order_shipment_weight_charged?
  * }
- * Updates shipment payment fields by CN and adds tag `payment_received`.
+ * Saves those order fields by CN and adds tag `payment_received`.
  */
 async function order_shipment_payment_by_tracking(req, res) {
   const tracking = String(
@@ -9343,23 +9343,26 @@ async function order_shipment_payment_by_tracking(req, res) {
     return n;
   };
 
-  let shippingCharges;
-  let shippingChargesGst;
-  let cashHandlingFee;
+  let orderShipmentCost;
+  let orderShipmentPeriod = null;
+  let orderShipmentWeightCharged = null;
   try {
-    shippingCharges = parseNumber(
-      req.body?.shipping_charges ??
-        req.body?.shippingCharges ??
-        req.body?.order_shipment_cost,
-      { required: true, field: "shipping_charges" },
+    orderShipmentCost = parseNumber(
+      req.body?.order_shipment_cost ??
+        req.body?.orderShipmentCost ??
+        req.body?.shipping_charges ??
+        req.body?.shippingCharges,
+      { required: true, field: "order_shipment_cost" },
     );
-    shippingChargesGst = parseNumber(
-      req.body?.shipping_charges_gst ?? req.body?.shippingChargesGst,
-      { field: "shipping_charges_gst" },
-    );
-    cashHandlingFee = parseNumber(
-      req.body?.cash_handling_fee ?? req.body?.cashHandlingFee,
-      { field: "cash_handling_fee" },
+    const periodRaw =
+      req.body?.order_shipment_period ?? req.body?.orderShipmentPeriod ?? null;
+    if (periodRaw != null && String(periodRaw).trim() !== "") {
+      orderShipmentPeriod = String(periodRaw).trim();
+    }
+    orderShipmentWeightCharged = parseNumber(
+      req.body?.order_shipment_weight_charged ??
+        req.body?.orderShipmentWeightCharged,
+      { field: "order_shipment_weight_charged" },
     );
   } catch (err) {
     return res.status(err.status || 400).json({
@@ -9425,12 +9428,12 @@ async function order_shipment_payment_by_tracking(req, res) {
 
   const actorUserId = coalesceObjectId(req.user?._id);
   const $set = {
-    shipping_charges: shippingCharges,
-    // Keep expense reports that still read order_shipment_cost in sync.
-    order_shipment_cost: shippingCharges,
+    order_shipment_cost: orderShipmentCost,
   };
-  if (shippingChargesGst != null) $set.shipping_charges_gst = shippingChargesGst;
-  if (cashHandlingFee != null) $set.cash_handling_fee = cashHandlingFee;
+  if (orderShipmentPeriod != null) $set.order_shipment_period = orderShipmentPeriod;
+  if (orderShipmentWeightCharged != null) {
+    $set.order_shipment_weight_charged = orderShipmentWeightCharged;
+  }
   if (actorUserId) $set.updated_by = actorUserId;
 
   const updatedOrder = await Order.findOneAndUpdate(
@@ -9460,10 +9463,9 @@ async function order_shipment_payment_by_tracking(req, res) {
         _id: updatedOrder._id,
         order_no: updatedOrder.order_no,
         courier_tracking_number: updatedOrder.courier_tracking_number,
-        shipping_charges: updatedOrder.shipping_charges,
-        shipping_charges_gst: updatedOrder.shipping_charges_gst,
-        cash_handling_fee: updatedOrder.cash_handling_fee,
         order_shipment_cost: updatedOrder.order_shipment_cost,
+        order_shipment_period: updatedOrder.order_shipment_period,
+        order_shipment_weight_charged: updatedOrder.order_shipment_weight_charged,
         tags: updatedOrder.tags || [],
       },
     },
