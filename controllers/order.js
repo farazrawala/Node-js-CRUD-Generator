@@ -8347,6 +8347,13 @@ async function order_update_tags(req, res) {
   const hasPacked = nextTags.includes("packed");
   if (!hadPacked && hasPacked) $set.packed_timestamp = new Date();
 
+  const hadReturnReceived = previousTags.includes("return_received");
+  const hasReturnReceived = nextTags.includes("return_received");
+  if (!hadReturnReceived && hasReturnReceived) {
+    $set.returned_received_timestamp = new Date();
+    if (actorUserId) $set.return_received_by = actorUserId;
+  }
+
   const updatedOrder = await Order.findOneAndUpdate(
     {
       _id: orderId,
@@ -9121,6 +9128,168 @@ async function order_mark_packed_by_scan(req, res) {
   });
 }
 
+/**
+ * POST /api/order/mark-return-received
+ * Body: { code } — courier tracking barcode or order number.
+ * Adds the `return_received` tag (once), stamps returned_received_timestamp /
+ * return_received_by, and sets POS `order_status` to `return_received`.
+ */
+async function order_mark_return_received(req, res) {
+  const code = String(req.body?.code ?? req.body?.barcode ?? "").trim();
+  if (!code) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "Barcode is required",
+    });
+  }
+
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId || !mongoose.Types.ObjectId.isValid(String(companyId))) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "company_id is required",
+    });
+  }
+
+  const base = {
+    company_id: companyId,
+    status: "active",
+    deletedAt: null,
+  };
+
+  let order = await Order.findOne({ ...base, order_no: code }).lean();
+  if (!order) {
+    order = await Order.findOne({ ...base, courier_tracking_number: code }).lean();
+  }
+  if (!order) {
+    const Shipment = getCourierShipmentModel();
+    if (Shipment) {
+      const shipment = await Shipment.findOne({
+        company_id: companyId,
+        tracking_number: code,
+        deletedAt: null,
+      })
+        .sort({ createdAt: -1, created_at: -1 })
+        .lean();
+      if (shipment?.order_id) {
+        order = await Order.findOne({ ...base, _id: shipment.order_id }).lean();
+      }
+    }
+  }
+
+  if (!order) {
+    return res.status(404).json({
+      success: false,
+      status: 404,
+      error: "No order found for this barcode",
+      code,
+    });
+  }
+
+  const previousTags = (order.tags || []).map((tag) => String(tag).trim()).filter(Boolean);
+  const alreadyReturnReceived = previousTags.includes("return_received");
+  const previousStatus = String(order.order_status || "").trim();
+  const needsReturnReceivedStatus = previousStatus !== "return_received";
+  let saved = order;
+  let statusChanged = false;
+
+  if (!alreadyReturnReceived || needsReturnReceivedStatus) {
+    const actorUserId = coalesceObjectId(req.user?._id);
+    const $set = {};
+    if (!alreadyReturnReceived) {
+      $set.tags = [...previousTags, "return_received"];
+      $set.returned_received_timestamp = new Date();
+      if (actorUserId) $set.return_received_by = actorUserId;
+    }
+    if (needsReturnReceivedStatus) {
+      $set.order_status = "return_received";
+      const websiteStatus = resolveWebsiteStatusForPosChange(req, "return_received");
+      if (websiteStatus) $set.order_website_status = websiteStatus;
+    }
+    if (actorUserId) $set.updated_by = actorUserId;
+
+    if (needsReturnReceivedStatus) {
+      try {
+        await applyOrderStatusStockTransition({
+          order,
+          toStatus: "return_received",
+          req,
+          logUrl: req.originalUrl || "/api/order/mark-return-received",
+        });
+      } catch (err) {
+        console.error(
+          "[order_mark_return_received] stock transition failed:",
+          err?.message || err,
+        );
+      }
+    }
+
+    saved = await Order.findOneAndUpdate(
+      { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
+      { $set },
+      { new: true, runValidators: true },
+    ).lean();
+    if (!saved) {
+      return res.status(404).json({
+        success: false,
+        status: 404,
+        error: "Order not found",
+      });
+    }
+
+    if (needsReturnReceivedStatus) {
+      statusChanged = true;
+      try {
+        await recordOrderStatusUpdate({
+          orderId: order._id,
+          orderStatus: "return_received",
+          companyId,
+          source: "oms",
+          userId: actorUserId,
+        });
+      } catch (err) {
+        console.error(
+          "[order_mark_return_received] status history failed:",
+          err?.message || err,
+        );
+      }
+    }
+  }
+
+  let message = "Order marked return received";
+  if (alreadyReturnReceived && !statusChanged) {
+    message = "Order is already return received";
+  } else if (alreadyReturnReceived && statusChanged) {
+    message = "Order status set to return_received";
+  } else if (!alreadyReturnReceived && statusChanged) {
+    message = "Order marked return received and status updated";
+  }
+
+  return res.status(200).json({
+    success: true,
+    status: 200,
+    message,
+    already_return_received: alreadyReturnReceived,
+    order_status: saved.order_status || null,
+    data: {
+      order: {
+        _id: saved._id,
+        order_no: saved.order_no,
+        name: saved.name,
+        phone: saved.phone,
+        courier_tracking_number: saved.courier_tracking_number,
+        order_status: saved.order_status || null,
+        order_website_status: saved.order_website_status || null,
+        tags: saved.tags || [],
+        returned_received_timestamp: saved.returned_received_timestamp || null,
+        return_received_by: saved.return_received_by || null,
+      },
+    },
+  });
+}
+
 function criticalTagAction(order) {
   const critical = Order.shouldMarkCritical(order);
   const had = Array.isArray(order.tags) && order.tags.includes("critical");
@@ -9392,6 +9561,7 @@ module.exports = {
   order_update_tags,
   order_sync_critical_tag,
   order_mark_packed_by_scan,
+  order_mark_return_received,
   order_confirm_by_sms,
   order_confirm_by_email,
   order_confirm_by_whatsapp,
