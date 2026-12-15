@@ -9301,6 +9301,7 @@ async function order_mark_return_received(req, res) {
  * Body: {
  *   tracking_no,
  *   order_shipment_cost,
+ *   order_shipment_cod_received?,
  *   order_shipment_period?,
  *   order_shipment_weight_charged?
  * }
@@ -9344,6 +9345,7 @@ async function order_shipment_payment_by_tracking(req, res) {
   };
 
   let orderShipmentCost;
+  let orderShipmentCodReceived = null;
   let orderShipmentPeriod = null;
   let orderShipmentWeightCharged = null;
   try {
@@ -9353,6 +9355,13 @@ async function order_shipment_payment_by_tracking(req, res) {
         req.body?.shipping_charges ??
         req.body?.shippingCharges,
       { required: true, field: "order_shipment_cost" },
+    );
+    orderShipmentCodReceived = parseNumber(
+      req.body?.order_shipment_cod_received ??
+        req.body?.orderShipmentCodReceived ??
+        req.body?.cod_amount ??
+        req.body?.codAmount,
+      { field: "order_shipment_cod_received" },
     );
     const periodRaw =
       req.body?.order_shipment_period ?? req.body?.orderShipmentPeriod ?? null;
@@ -9430,6 +9439,9 @@ async function order_shipment_payment_by_tracking(req, res) {
   const $set = {
     order_shipment_cost: orderShipmentCost,
   };
+  if (orderShipmentCodReceived != null) {
+    $set.order_shipment_cod_received = orderShipmentCodReceived;
+  }
   if (orderShipmentPeriod != null) $set.order_shipment_period = orderShipmentPeriod;
   if (orderShipmentWeightCharged != null) {
     $set.order_shipment_weight_charged = orderShipmentWeightCharged;
@@ -9464,6 +9476,7 @@ async function order_shipment_payment_by_tracking(req, res) {
         order_no: updatedOrder.order_no,
         courier_tracking_number: updatedOrder.courier_tracking_number,
         order_shipment_cost: updatedOrder.order_shipment_cost,
+        order_shipment_cod_received: updatedOrder.order_shipment_cod_received,
         order_shipment_period: updatedOrder.order_shipment_period,
         order_shipment_weight_charged: updatedOrder.order_shipment_weight_charged,
         tags: updatedOrder.tags || [],
