@@ -404,6 +404,24 @@ const modelSchema = new mongoose.Schema(
       ref: "courier",
       field_name: "Courier",
     },
+    /** Courier billed shipping cost for this order. */
+    order_shipment_cost: {
+      type: Number,
+      default: null,
+      field_name: "Order Shipment Cost",
+    },
+    /** Courier delivery period / service window (e.g. overnight, 2-3 days). */
+    order_shipment_period: {
+      type: String,
+      default: null,
+      field_name: "Order Shipment Period",
+    },
+    /** Weight the courier charged for this shipment. */
+    order_shipment_weight_charged: {
+      type: Number,
+      default: null,
+      field_name: "Order Shipment Weight Charged",
+    },
     address: {
       type: String,
       // required: true,
