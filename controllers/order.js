@@ -9299,16 +9299,18 @@ async function order_mark_return_received(req, res) {
 /**
  * POST /api/order/shipment-payment-by-tracking
  * Body: {
- *   tracking_number,
- *   order_shipment_cost,
- *   order_shipment_period?,
- *   order_shipment_weight_charged?
+ *   tracking_no,
+ *   shipping_charges,
+ *   shipping_charges_gst?,
+ *   cash_handling_fee?
  * }
- * Writes the three shipment fields and adds tag `payment_received`.
+ * Updates shipment payment fields by CN and adds tag `payment_received`.
  */
 async function order_shipment_payment_by_tracking(req, res) {
   const tracking = String(
-    req.body?.tracking_number ??
+    req.body?.tracking_no ??
+      req.body?.trackingNo ??
+      req.body?.tracking_number ??
       req.body?.trackingNumber ??
       req.body?.code ??
       req.body?.barcode ??
@@ -9318,28 +9320,154 @@ async function order_shipment_payment_by_tracking(req, res) {
     return res.status(400).json({
       success: false,
       status: 400,
-      error: "tracking_number is required",
+      error: "tracking_no is required",
       type: "validation",
     });
   }
 
-  // Reuse bulk importer for one CN.
-  req.body = {
-    ...(req.body && typeof req.body === "object" ? req.body : {}),
-    rows: [
-      {
-        tracking_number: tracking,
-        order_shipment_cost:
-          req.body?.order_shipment_cost ?? req.body?.orderShipmentCost,
-        order_shipment_period:
-          req.body?.order_shipment_period ?? req.body?.orderShipmentPeriod,
-        order_shipment_weight_charged:
-          req.body?.order_shipment_weight_charged ??
-          req.body?.orderShipmentWeightCharged,
-      },
-    ],
+  const parseNumber = (value, { required = false, field } = {}) => {
+    if (value == null || value === "") {
+      if (required) {
+        const err = new Error(`${field} is required`);
+        err.status = 400;
+        throw err;
+      }
+      return null;
+    }
+    const n = Number(value);
+    if (!Number.isFinite(n)) {
+      const err = new Error(`${field} must be a number`);
+      err.status = 400;
+      throw err;
+    }
+    return n;
   };
-  return order_import_courier_shipment_fields(req, res);
+
+  let shippingCharges;
+  let shippingChargesGst;
+  let cashHandlingFee;
+  try {
+    shippingCharges = parseNumber(
+      req.body?.shipping_charges ??
+        req.body?.shippingCharges ??
+        req.body?.order_shipment_cost,
+      { required: true, field: "shipping_charges" },
+    );
+    shippingChargesGst = parseNumber(
+      req.body?.shipping_charges_gst ?? req.body?.shippingChargesGst,
+      { field: "shipping_charges_gst" },
+    );
+    cashHandlingFee = parseNumber(
+      req.body?.cash_handling_fee ?? req.body?.cashHandlingFee,
+      { field: "cash_handling_fee" },
+    );
+  } catch (err) {
+    return res.status(err.status || 400).json({
+      success: false,
+      status: err.status || 400,
+      error: err.message || "Invalid payload",
+      type: "validation",
+    });
+  }
+
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId || !mongoose.Types.ObjectId.isValid(String(companyId))) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "company_id is required",
+      type: "validation",
+    });
+  }
+
+  const base = {
+    company_id: companyId,
+    status: "active",
+    deletedAt: null,
+  };
+  const trackingCandidates = [
+    ...new Set([tracking, tracking.toLowerCase(), tracking.toUpperCase()]),
+  ];
+
+  let order = await Order.findOne({
+    ...base,
+    $or: [
+      { courier_tracking_number: { $in: trackingCandidates } },
+      { tracking_number: { $in: trackingCandidates } },
+    ],
+  }).lean();
+
+  if (!order) {
+    const Shipment = getCourierShipmentModel();
+    if (Shipment) {
+      const shipment = await Shipment.findOne({
+        company_id: companyId,
+        deletedAt: null,
+        tracking_number: { $in: trackingCandidates },
+      })
+        .sort({ createdAt: -1, created_at: -1 })
+        .lean();
+      if (shipment?.order_id) {
+        order = await Order.findOne({ ...base, _id: shipment.order_id }).lean();
+      }
+    }
+  }
+
+  if (!order) {
+    return res.status(404).json({
+      success: false,
+      status: 404,
+      error: "No order found for this tracking number",
+      tracking_no: tracking,
+      type: "not_found",
+    });
+  }
+
+  const actorUserId = coalesceObjectId(req.user?._id);
+  const $set = {
+    shipping_charges: shippingCharges,
+    // Keep expense reports that still read order_shipment_cost in sync.
+    order_shipment_cost: shippingCharges,
+  };
+  if (shippingChargesGst != null) $set.shipping_charges_gst = shippingChargesGst;
+  if (cashHandlingFee != null) $set.cash_handling_fee = cashHandlingFee;
+  if (actorUserId) $set.updated_by = actorUserId;
+
+  const updatedOrder = await Order.findOneAndUpdate(
+    { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
+    {
+      $set,
+      $addToSet: { tags: "payment_received" },
+    },
+    { new: true, runValidators: true },
+  ).lean();
+
+  if (!updatedOrder) {
+    return res.status(404).json({
+      success: false,
+      status: 404,
+      error: "Order not found",
+      type: "not_found",
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    status: 200,
+    message: "Shipment payment saved and payment_received tagged",
+    data: {
+      order: {
+        _id: updatedOrder._id,
+        order_no: updatedOrder.order_no,
+        courier_tracking_number: updatedOrder.courier_tracking_number,
+        shipping_charges: updatedOrder.shipping_charges,
+        shipping_charges_gst: updatedOrder.shipping_charges_gst,
+        cash_handling_fee: updatedOrder.cash_handling_fee,
+        order_shipment_cost: updatedOrder.order_shipment_cost,
+        tags: updatedOrder.tags || [],
+      },
+    },
+  });
 }
 
 /**
