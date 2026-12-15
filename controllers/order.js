@@ -9297,9 +9297,56 @@ async function order_mark_return_received(req, res) {
 }
 
 /**
+ * POST /api/order/shipment-payment-by-tracking
+ * Body: {
+ *   tracking_number,
+ *   order_shipment_cost,
+ *   order_shipment_period?,
+ *   order_shipment_weight_charged?
+ * }
+ * Writes the three shipment fields and adds tag `payment_received`.
+ */
+async function order_shipment_payment_by_tracking(req, res) {
+  const tracking = String(
+    req.body?.tracking_number ??
+      req.body?.trackingNumber ??
+      req.body?.code ??
+      req.body?.barcode ??
+      "",
+  ).trim();
+  if (!tracking) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "tracking_number is required",
+      type: "validation",
+    });
+  }
+
+  // Reuse bulk importer for one CN.
+  req.body = {
+    ...(req.body && typeof req.body === "object" ? req.body : {}),
+    rows: [
+      {
+        tracking_number: tracking,
+        order_shipment_cost:
+          req.body?.order_shipment_cost ?? req.body?.orderShipmentCost,
+        order_shipment_period:
+          req.body?.order_shipment_period ?? req.body?.orderShipmentPeriod,
+        order_shipment_weight_charged:
+          req.body?.order_shipment_weight_charged ??
+          req.body?.orderShipmentWeightCharged,
+      },
+    ],
+  };
+  return order_import_courier_shipment_fields(req, res);
+}
+
+/**
  * POST /api/order/import-courier-shipment-fields
  * Body: { rows: [{ tracking_number, order_shipment_cost, order_shipment_period?, order_shipment_weight_charged? }] }
- * Matches orders by courier tracking / CN and writes shipment settlement fields.
+ * Matches orders by courier tracking / CN, writes shipment settlement fields,
+ * and adds tag `payment_received`.
  */
 async function order_import_courier_shipment_fields(req, res) {
   const companyId = coalesceObjectId(req.user?.company_id);
@@ -9495,7 +9542,10 @@ async function order_import_courier_shipment_fields(req, res) {
     ops.push({
       updateOne: {
         filter: { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
-        update: { $set },
+        update: {
+          $set,
+          $addToSet: { tags: "payment_received" },
+        },
       },
     });
     updated.push({
@@ -9505,6 +9555,7 @@ async function order_import_courier_shipment_fields(req, res) {
       order_shipment_cost: row.order_shipment_cost,
       order_shipment_period: row.order_shipment_period,
       order_shipment_weight_charged: row.order_shipment_weight_charged,
+      tag: "payment_received",
     });
   }
 
@@ -9515,7 +9566,7 @@ async function order_import_courier_shipment_fields(req, res) {
   return res.status(200).json({
     success: true,
     status: 200,
-    message: "Courier shipment fields imported",
+    message: "Courier shipment fields imported and payment_received tagged",
     data: {
       matched: updated.length,
       updated,
@@ -9799,6 +9850,7 @@ module.exports = {
   order_mark_packed_by_scan,
   order_mark_return_received,
   order_import_courier_shipment_fields,
+  order_shipment_payment_by_tracking,
   order_confirm_by_sms,
   order_confirm_by_email,
   order_confirm_by_whatsapp,

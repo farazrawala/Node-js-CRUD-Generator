@@ -176,6 +176,7 @@ const {
   order_mark_packed_by_scan,
   order_mark_return_received,
   order_import_courier_shipment_fields,
+  order_shipment_payment_by_tracking,
   order_confirm_by_sms,
   order_confirm_by_email,
   order_confirm_by_whatsapp,
@@ -1089,6 +1090,10 @@ router.post("/order/mark-return-received", order_mark_return_received);
 router.post(
   "/order/import-courier-shipment-fields",
   order_import_courier_shipment_fields,
+);
+router.post(
+  "/order/shipment-payment-by-tracking",
+  order_shipment_payment_by_tracking,
 );
 router.patch("/order/confirm-by-sms/:id", order_confirm_by_sms);
 router.post("/order/confirm-by-sms/:id", order_confirm_by_sms);
