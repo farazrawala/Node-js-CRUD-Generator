@@ -715,10 +715,18 @@ async function createShipment(orderId, options = {}) {
     try {
       const courierRef =
         options.courierId || config?._legacy_id || config?._id || null;
+      const OrderModel = mongoose.model("order");
+      const websiteStatus =
+        typeof OrderModel.mapPosOrderStatusToWebsiteStatus === "function"
+          ? OrderModel.mapPosOrderStatusToWebsiteStatus("packed")
+          : "packed";
       const orderUpdate = {
         order_status: "packed",
         courier_tracking_number: String(result.trackingNumber || ""),
       };
+      if (websiteStatus) {
+        orderUpdate.order_website_status = websiteStatus;
+      }
       if (courierRef) {
         orderUpdate.courier_id = courierRef;
       }
@@ -1688,6 +1696,22 @@ function liveTrackingHistory(result) {
 }
 
 /**
+ * True when at least one live tracking row has a parseable datetime.
+ * Placeholder courier rows (e.g. "Pickup Request not Send" with null time)
+ * must not move POS/WEB order status.
+ */
+function hasTrackingEventWithDateTime(result) {
+  const rows = liveTrackingHistory(result);
+  for (const row of rows) {
+    const rawTime = row?.time || row?.event_time;
+    if (rawTime == null || rawTime === "") continue;
+    const date = rawTime instanceof Date ? rawTime : new Date(rawTime);
+    if (!Number.isNaN(date.getTime())) return true;
+  }
+  return false;
+}
+
+/**
  * Latest matching scan time from live tracking (e.g. Delivered → 2026-12-10T13:03:29.000Z).
  * @param {object} result
  * @param {(status: string) => boolean} matchStatus
@@ -1955,11 +1979,13 @@ async function persistOrderTracking(shipment, result) {
   }
 
   const currentStatus = String(order?.order_status || "").trim();
+  // Keep packed (or whatever booking set) until courier returns a real timed scan.
   const shouldSetOrderStatus = Boolean(
     order &&
       !order.deletedAt &&
       mappedOrderStatus &&
-      mappedOrderStatus !== currentStatus,
+      mappedOrderStatus !== currentStatus &&
+      hasTrackingEventWithDateTime(result),
   );
 
   if (shouldSetOrderStatus) {
@@ -2206,7 +2232,7 @@ async function appendTrackingEvent({
   });
 }
 
-const SHIPPING_ORDER_STATUSES = new Set(["packed", "in_transit"]);
+const SHIPPING_ORDER_STATUSES = new Set(["packed", "dispatched", "in_transit"]);
 
 /**
  * Request stand-in for order helpers called outside an HTTP request. They read
@@ -3107,4 +3133,6 @@ module.exports = {
   resolveDriver,
   appendTrackingEvent,
   decryptProviderSecrets,
+  hasTrackingEventWithDateTime,
+  liveTrackingHistory,
 };

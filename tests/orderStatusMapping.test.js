@@ -25,7 +25,7 @@ const POS_TO_WEBSITE_CASES = [
   ["confirmed", "confirmed"],
   ["processing", "processing"],
   ["active", "processing"],
-  ["packed", "shipped"],
+  ["packed", "packed"],
   ["in_transit", "shipped"],
   ["delivered", "delivered"],
   ["completed", "completed"],
@@ -35,7 +35,7 @@ const POS_TO_WEBSITE_CASES = [
   ["on_hold", "on-hold"],
   ["products_skipped", "on-hold"],
   ["return", "refunded"],
-  ["return_received", "refunded"],
+  ["return_received", "return"],
 ];
 
 /** POS status → Shopify Fulfillment Orders sync action (push_order). */
@@ -188,7 +188,7 @@ describe("courier tracking → Shopify fulfillment event", () => {
 });
 
 describe("Shopify remote → POS status (pull/fetch)", () => {
-  it("treats fulfilled COD (payment pending) as in transit / shipped", () => {
+  it("treats fulfilled + in_transit shipment as in transit / shipped", () => {
     assert.equal(
       mapShopifyOrderStatus("pending", "fulfilled", "in_transit"),
       "in_transit",
@@ -213,6 +213,43 @@ describe("Shopify remote → POS status (pull/fetch)", () => {
         "shopify",
       ),
       "delivered",
+    );
+  });
+
+  it("keeps fulfilled booking (no transit shipment_status) as packed", () => {
+    assert.equal(mapShopifyOrderStatus("pending", "fulfilled", null), "packed");
+    assert.equal(mapShopifyOrderStatus("pending", "fulfilled", ""), "packed");
+    assert.equal(
+      mapShopifyOrderStatus("pending", "fulfilled", "confirmed"),
+      "packed",
+    );
+    assert.equal(
+      resolveOrderWebsiteStatus(
+        {
+          financial_status: "pending",
+          fulfillment_status: "fulfilled",
+          fulfillments: [
+            {
+              status: "success",
+              tracking_number: "KI7551649610",
+              shipment_status: null,
+            },
+          ],
+        },
+        "shopify",
+      ),
+      "packed",
+    );
+  });
+
+  it("does not treat Pickup Request not Send as picked_up", () => {
+    assert.equal(
+      mapTrackingStatusToShopifyFulfillmentEvent("Pickup Request not Send"),
+      "confirmed",
+    );
+    assert.equal(
+      mapTrackingStatusToShopifyFulfillmentEvent("Picked up"),
+      "picked_up",
     );
   });
 

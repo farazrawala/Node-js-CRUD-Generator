@@ -226,3 +226,57 @@ describe("courier errors", () => {
     assert.equal(err.code, "Y");
   });
 });
+
+describe("tracking datetime gate for order_status", () => {
+  const {
+    hasTrackingEventWithDateTime,
+  } = require("../src/services/CourierService");
+
+  it("rejects placeholder tracking rows with null time", () => {
+    assert.equal(
+      hasTrackingEventWithDateTime({
+        raw: {
+          tracking: [
+            {
+              status: "Pickup Request not Send",
+              description: "Pickup Request not Send",
+              time: null,
+              event_time: null,
+              location: null,
+            },
+          ],
+        },
+      }),
+      false,
+    );
+  });
+
+  it("accepts tracking rows with a parseable datetime", () => {
+    assert.equal(
+      hasTrackingEventWithDateTime({
+        raw: {
+          tracking: [
+            {
+              status: "Dispatched",
+              time: "2026-12-15T12:00:00.000Z",
+              event_time: "2026-12-15T12:00:00.000Z",
+            },
+          ],
+        },
+      }),
+      true,
+    );
+    assert.equal(
+      hasTrackingEventWithDateTime({
+        events: [
+          {
+            status: "In Transit",
+            description: "In Transit",
+            eventTime: new Date("2026-12-15T13:00:00.000Z"),
+          },
+        ],
+      }),
+      true,
+    );
+  });
+});

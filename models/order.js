@@ -61,6 +61,7 @@ const ORDER_STATUS_VALUES = [
   "confirmed", // Confirmed for fulfillment
   "duplicate", // Marked duplicate
   "packed", // Packed
+  "dispatched", // Packing desk / handed to courier desk
   "products_skipped", // Products skipped
   "delivered", // Delivered
   "draft", // Draft / not finalized
@@ -96,6 +97,7 @@ const ORDER_TAG_VALUES = [
   "shipper_advise",
   "allow_to_open",
   "replacement",
+  "payment_received",
 ];
 
 /**
@@ -109,6 +111,7 @@ const ORDER_STATUS_STOCK = Object.freeze({
     "placed",
     "confirmed",
     "packed",
+    "dispatched",
     "delivered",
     "in_transit",
     // "pending_payment",
@@ -176,6 +179,7 @@ const ORDER_WEBSITE_STATUS_VALUES = [
   "delivered",
   "cancelled",
   "refunded",
+  "return",
   // WooCommerce order statuses
   "processing",
   "on-hold",
@@ -206,6 +210,7 @@ const POS_TO_WEBSITE_STATUS = Object.freeze({
   processing: "processing",
   active: "processing",
   packed: "packed",
+  dispatched: "packed",
   in_transit: "shipped",
   delivered: "delivered",
   completed: "completed",
@@ -213,7 +218,7 @@ const POS_TO_WEBSITE_STATUS = Object.freeze({
   failed: "failed",
   on_hold: "on-hold",
   return: "refunded",
-  return_received: "refunded",
+  return_received: "return",
   shipment_cancel: "pending",
   duplicate: "voided",
   products_skipped: "on-hold",
@@ -250,7 +255,7 @@ const ORDER_STATUS_GROUPS = {
     "shipment_cancel",
   ]),
   /** Physical / digital fulfillment */
-  fulfillment: new Set(["packed", "in_transit", "shipped", "delivered"]),
+  fulfillment: new Set(["packed", "dispatched", "in_transit", "shipped", "delivered"]),
   /** Closed — no further fulfillment; adjust stock/GL rules carefully per value */
   terminal: new Set(["completed", "cancelled", "refunded", "failed"]),
 };
@@ -398,6 +403,30 @@ const modelSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "courier",
       field_name: "Courier",
+    },
+    /** Courier billed shipping cost for this order. */
+    order_shipment_cost: {
+      type: Number,
+      default: null,
+      field_name: "Order Shipment Cost",
+    },
+    /** COD amount received from courier for this shipment. */
+    order_shipment_cod_received: {
+      type: Number,
+      default: null,
+      field_name: "Order Shipment COD Received",
+    },
+    /** Courier delivery period / service window (e.g. overnight, 2-3 days). */
+    order_shipment_period: {
+      type: String,
+      default: null,
+      field_name: "Order Shipment Period",
+    },
+    /** Weight the courier charged for this shipment. */
+    order_shipment_weight_charged: {
+      type: Number,
+      default: null,
+      field_name: "Order Shipment Weight Charged",
     },
     address: {
       type: String,
@@ -1234,6 +1263,7 @@ async function softDeleteDuplicateImportedOrders(coll) {
     completed: 100,
     in_transit: 80,
     shipped: 80,
+    dispatched: 75,
     packed: 70,
     processing: 60,
     active: 60,

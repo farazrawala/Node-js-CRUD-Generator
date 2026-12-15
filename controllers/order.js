@@ -522,25 +522,43 @@ function normalizeLineProductRef(line) {
   return { id, name, sku };
 }
 
-function productIsUsableForCompany(product, companyStr) {
+function productIsUsableForCompany(
+  product,
+  companyStr,
+  { allowInactive = false } = {},
+) {
   if (!product) return false;
   if (product.deletedAt) return false;
-  if (String(product.status || "").trim() !== "active") return false;
+  const status = String(product.status || "").trim();
+  if (status !== "active") {
+    // OMS duplicate (and similar) may re-create carts that still reference
+    // inactive SKUs; allow those when explicitly opted in.
+    if (!(allowInactive && status === "inactive")) return false;
+  }
   return companyIdString(product.company_id) === companyStr;
 }
 
-function pickProductMatch(candidates, companyStr) {
+function pickProductMatch(candidates, companyStr, { allowInactive = false } = {}) {
   const inCompany = (candidates || []).filter(
     (p) => companyIdString(p.company_id) === companyStr,
   );
   const usable = inCompany.filter((p) =>
-    productIsUsableForCompany(p, companyStr),
+    productIsUsableForCompany(p, companyStr, { allowInactive }),
   );
   if (usable.length === 1) return { product: usable[0], ambiguous: false };
   if (usable.length > 1) return { product: usable[0], ambiguous: true };
   if (inCompany.length) return { product: inCompany[0], ambiguous: false };
   if (candidates?.length) return { product: candidates[0], ambiguous: false };
   return { product: null, ambiguous: false };
+}
+
+function truthyRequestFlag(body, key) {
+  const value = body?.[key];
+  if (value === true || value === 1) return true;
+  const raw = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  return raw === "true" || raw === "1" || raw === "yes";
 }
 
 function productFailureClientRow(f) {
@@ -625,6 +643,7 @@ async function assertCartProductsBelongToCompany({
   lines,
   companyId,
   session = null,
+  allowInactiveProducts = false,
 } = {}) {
   const companyStr = companyIdString(companyId);
   if (!companyStr || !isStrictObjectId(companyStr)) {
@@ -701,7 +720,9 @@ async function assertCartProductsBelongToCompany({
     let ambiguous = false;
     if (!anyProduct) {
       const key = ref.name || ref.sku || ref.id;
-      const picked = pickProductMatch(byName.get(key) || [], companyStr);
+      const picked = pickProductMatch(byName.get(key) || [], companyStr, {
+        allowInactive: allowInactiveProducts,
+      });
       anyProduct = picked.product;
       ambiguous = picked.ambiguous;
     }
@@ -721,7 +742,11 @@ async function assertCartProductsBelongToCompany({
       continue;
     }
 
-    if (!productIsUsableForCompany(anyProduct, companyStr)) {
+    if (
+      !productIsUsableForCompany(anyProduct, companyStr, {
+        allowInactive: allowInactiveProducts,
+      })
+    ) {
       const result = productNotFoundForCompanyResult(
         isStrictObjectId(ref.id) ? ref.id : String(anyProduct?._id || ""),
         anyProduct,
@@ -1990,6 +2015,7 @@ async function applyOrderOutboundLines({
   mongoSession = null,
   logUrl = "/api/order/order_save",
   allowInsufficientStock = false,
+  allowInactiveProducts = false,
 }) {
   const inventoryLogContext = {
     ...salesWarehouseInventoryLogContext(orderId, orderNo),
@@ -2006,6 +2032,7 @@ async function applyOrderOutboundLines({
     lines,
     companyId: companyIdForDocs,
     session: mongoSession,
+    allowInactiveProducts,
   });
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
@@ -2172,6 +2199,18 @@ async function applyOrderOutboundLines({
   const failedAlerts = [];
   for (const alertResult of alertResults) {
     if (alertResult.success) continue;
+    // Stock alerts only look up active products. When inactive cart SKUs are
+    // explicitly allowed (OMS status transition / duplicate), skip those
+    // not-found failures so stock deduction is not rolled back.
+    if (
+      allowInactiveProducts &&
+      (alertResult.type === "not_found" ||
+        /its status is ["']?inactive["']?/i.test(
+          String(alertResult.message || alertResult.details || ""),
+        ))
+    ) {
+      continue;
+    }
     const lineNumber = lineNumberByProductId.get(
       String(alertResult.product_id || ""),
     );
@@ -2341,6 +2380,16 @@ async function applyOrderDeleteInventoryRestore({
       logUrl,
     });
     if (!alertResult.success) {
+      // Stock alerts only look up active products. Order delete / status restore
+      // must still reverse inventory when cart SKUs were later marked inactive.
+      if (
+        alertResult.type === "not_found" ||
+        /its status is ["']?inactive["']?/i.test(
+          String(alertResult.message || alertResult.details || ""),
+        )
+      ) {
+        continue;
+      }
       throwStockAlertFailure(alertResult);
     }
   }
@@ -2918,6 +2967,21 @@ function buildNoLabelPrintFilter(query = {}) {
   };
 }
 
+/**
+ * `?payment_not_received=1`: courier-delivered orders that are not tagged
+ * `payment_received` yet (settlement still outstanding).
+ */
+function buildPaymentNotReceivedFilter(query = {}) {
+  const on = ["1", "true", "yes"].includes(
+    String(query?.payment_not_received || "").trim().toLowerCase(),
+  );
+  if (!on) return {};
+  return {
+    ...buildExactCourierStatusFilter("delivered"),
+    tags: { $nin: ["payment_received"] },
+  };
+}
+
 /** Courier sync queue: delivered orders do not need another tracking sync. */
 function buildExcludeDeliveredFilter(query = {}) {
   const on = ["1", "true", "yes"].includes(
@@ -3089,6 +3153,7 @@ async function getOrdersWithItems(
     ...buildRequireTrackingNumberFilter(req.query),
     ...buildExcludeDeliveredFilter(req.query),
     ...buildNoLabelPrintFilter(req.query),
+    ...buildPaymentNotReceivedFilter(req.query),
   };
   const populate = buildPopulateFromQuery(req.query || {}, "order");
   if (
@@ -3776,10 +3841,16 @@ async function order_save(req, res) {
     });
   }
 
+  const allowInactiveProducts = truthyRequestFlag(
+    req.body,
+    "allow_inactive_products",
+  );
+
   try {
     await assertCartProductsBelongToCompany({
       lines,
       companyId: req.user?.company_id,
+      allowInactiveProducts,
     });
   } catch (preErr) {
     const p = extractClientErrorPayload(preErr);
@@ -3801,6 +3872,8 @@ async function order_save(req, res) {
   delete req.body._id;
   // Unique per company (partial index). Model pre-save assigns next `ORD-####` when absent.
   delete req.body.order_no;
+  // Not persisted on the order document — only used for cart product validation.
+  delete req.body.allow_inactive_products;
   // OMS Add order always sends a store (`integration_id`). Those belong on OMS
   // (`order_type != offline`), not Sales POS. POS checkout does not send a store.
   if (req.body.integration_id) {
@@ -4085,6 +4158,7 @@ async function order_save(req, res) {
       allowInsufficientStock: allowAddToCartWhenStockInsufficient(
         req.user?.company_id,
       ),
+      allowInactiveProducts,
     });
     productStockUpdates.push(...outboundAudit);
     // step 5 end
@@ -7344,6 +7418,8 @@ async function applyOrderStatusStockTransition({
         order_status: nextStatus,
       };
     }
+    // Existing OMS order lines may still point at SKUs later marked inactive.
+    // Status transitions must still deduct stock for those cart lines.
     const stock_updates = await applyOrderOutboundLines({
       lines,
       orderId,
@@ -7356,6 +7432,7 @@ async function applyOrderStatusStockTransition({
       allowInsufficientStock: allowAddToCartWhenStockInsufficient(
         req.user?.company_id,
       ),
+      allowInactiveProducts: true,
     });
     return {
       action: "out",
@@ -7417,6 +7494,7 @@ const POS_TO_WEBSITE_STATUS_FALLBACK = Object.freeze({
   processing: "processing",
   active: "processing",
   packed: "packed",
+  dispatched: "packed",
   in_transit: "shipped",
   delivered: "delivered",
   completed: "completed",
@@ -7424,7 +7502,7 @@ const POS_TO_WEBSITE_STATUS_FALLBACK = Object.freeze({
   failed: "failed",
   on_hold: "on-hold",
   return: "refunded",
-  return_received: "refunded",
+  return_received: "return",
   shipment_cancel: "pending",
   duplicate: "voided",
   products_skipped: "on-hold",
@@ -8285,6 +8363,13 @@ async function order_update_tags(req, res) {
   const hasPacked = nextTags.includes("packed");
   if (!hadPacked && hasPacked) $set.packed_timestamp = new Date();
 
+  const hadReturnReceived = previousTags.includes("return_received");
+  const hasReturnReceived = nextTags.includes("return_received");
+  if (!hadReturnReceived && hasReturnReceived) {
+    $set.returned_received_timestamp = new Date();
+    if (actorUserId) $set.return_received_by = actorUserId;
+  }
+
   const updatedOrder = await Order.findOneAndUpdate(
     {
       _id: orderId,
@@ -8903,7 +8988,7 @@ async function order_reset_no_label_print(req, res) {
 /**
  * POST /api/order/mark-packed-by-scan
  * Body: { code } — courier tracking barcode or order number.
- * Adds the `packed` tag and sets packed_timestamp when it was not already packed.
+ * Adds the `packed` tag (once) and sets POS `order_status` to `dispatched`.
  */
 async function order_mark_packed_by_scan(req, res) {
   const code = String(req.body?.code ?? req.body?.barcode ?? "").trim();
@@ -8961,15 +9046,41 @@ async function order_mark_packed_by_scan(req, res) {
 
   const previousTags = (order.tags || []).map((tag) => String(tag).trim()).filter(Boolean);
   const alreadyPacked = previousTags.includes("packed");
+  const previousStatus = String(order.order_status || "").trim();
+  const needsDispatched = previousStatus !== "dispatched";
   let saved = order;
+  let statusChanged = false;
 
-  if (!alreadyPacked) {
+  if (!alreadyPacked || needsDispatched) {
     const actorUserId = coalesceObjectId(req.user?._id);
-    const $set = {
-      tags: [...previousTags, "packed"],
-      packed_timestamp: new Date(),
-    };
+    const $set = {};
+    if (!alreadyPacked) {
+      $set.tags = [...previousTags, "packed"];
+      $set.packed_timestamp = new Date();
+    }
+    if (needsDispatched) {
+      $set.order_status = "dispatched";
+      const websiteStatus = resolveWebsiteStatusForPosChange(req, "dispatched");
+      if (websiteStatus) $set.order_website_status = websiteStatus;
+    }
     if (actorUserId) $set.updated_by = actorUserId;
+
+    if (needsDispatched) {
+      try {
+        await applyOrderStatusStockTransition({
+          order,
+          toStatus: "dispatched",
+          req,
+          logUrl: req.originalUrl || "/api/order/mark-packed-by-scan",
+        });
+      } catch (err) {
+        console.error(
+          "[order_mark_packed_by_scan] stock transition failed:",
+          err?.message || err,
+        );
+      }
+    }
+
     saved = await Order.findOneAndUpdate(
       { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
       { $set },
@@ -8982,13 +9093,41 @@ async function order_mark_packed_by_scan(req, res) {
         error: "Order not found",
       });
     }
+
+    if (needsDispatched) {
+      statusChanged = true;
+      try {
+        await recordOrderStatusUpdate({
+          orderId: order._id,
+          orderStatus: "dispatched",
+          companyId,
+          source: "oms",
+          userId: actorUserId,
+        });
+      } catch (err) {
+        console.error(
+          "[order_mark_packed_by_scan] status history failed:",
+          err?.message || err,
+        );
+      }
+    }
+  }
+
+  let message = "Order marked packed";
+  if (alreadyPacked && !statusChanged) {
+    message = "Order is already packed";
+  } else if (alreadyPacked && statusChanged) {
+    message = "Order status set to dispatched";
+  } else if (!alreadyPacked && statusChanged) {
+    message = "Order marked packed and set to dispatched";
   }
 
   return res.status(200).json({
     success: true,
     status: 200,
-    message: alreadyPacked ? "Order is already packed" : "Order marked packed",
+    message,
     already_packed: alreadyPacked,
+    order_status: saved.order_status || null,
     data: {
       order: {
         _id: saved._id,
@@ -8996,9 +9135,646 @@ async function order_mark_packed_by_scan(req, res) {
         name: saved.name,
         phone: saved.phone,
         courier_tracking_number: saved.courier_tracking_number,
+        order_status: saved.order_status || null,
+        order_website_status: saved.order_website_status || null,
         tags: saved.tags || [],
         packed_timestamp: saved.packed_timestamp || null,
       },
+    },
+  });
+}
+
+/**
+ * POST /api/order/mark-return-received
+ * Body: { code } — courier tracking barcode or order number.
+ * Adds the `return_received` tag (once), stamps returned_received_timestamp /
+ * return_received_by, and sets POS `order_status` to `return_received`.
+ */
+async function order_mark_return_received(req, res) {
+  const code = String(req.body?.code ?? req.body?.barcode ?? "").trim();
+  if (!code) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "Barcode is required",
+    });
+  }
+
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId || !mongoose.Types.ObjectId.isValid(String(companyId))) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "company_id is required",
+    });
+  }
+
+  const base = {
+    company_id: companyId,
+    status: "active",
+    deletedAt: null,
+  };
+
+  let order = await Order.findOne({ ...base, order_no: code }).lean();
+  if (!order) {
+    order = await Order.findOne({ ...base, courier_tracking_number: code }).lean();
+  }
+  if (!order) {
+    const Shipment = getCourierShipmentModel();
+    if (Shipment) {
+      const shipment = await Shipment.findOne({
+        company_id: companyId,
+        tracking_number: code,
+        deletedAt: null,
+      })
+        .sort({ createdAt: -1, created_at: -1 })
+        .lean();
+      if (shipment?.order_id) {
+        order = await Order.findOne({ ...base, _id: shipment.order_id }).lean();
+      }
+    }
+  }
+
+  if (!order) {
+    return res.status(404).json({
+      success: false,
+      status: 404,
+      error: "No order found for this barcode",
+      code,
+    });
+  }
+
+  const previousTags = (order.tags || []).map((tag) => String(tag).trim()).filter(Boolean);
+  const alreadyReturnReceived = previousTags.includes("return_received");
+  const previousStatus = String(order.order_status || "").trim();
+  const previousWebsite = String(order.order_website_status || "").trim();
+  const needsReturnReceivedStatus = previousStatus !== "return_received";
+  const needsWebsiteReturn = previousWebsite.toLowerCase() !== "return";
+  let saved = order;
+  let statusChanged = false;
+
+  if (!alreadyReturnReceived || needsReturnReceivedStatus || needsWebsiteReturn) {
+    const actorUserId = coalesceObjectId(req.user?._id);
+    const $set = {};
+    if (!alreadyReturnReceived) {
+      $set.tags = [...previousTags, "return_received"];
+      $set.returned_received_timestamp = new Date();
+      if (actorUserId) $set.return_received_by = actorUserId;
+    }
+    if (needsReturnReceivedStatus) {
+      $set.order_status = "return_received";
+    }
+    // Store/website badge: return (not refunded), including re-scan fix-ups.
+    if (needsWebsiteReturn || needsReturnReceivedStatus) {
+      $set.order_website_status = "return";
+    }
+    if (actorUserId) $set.updated_by = actorUserId;
+
+    if (needsReturnReceivedStatus) {
+      try {
+        await applyOrderStatusStockTransition({
+          order,
+          toStatus: "return_received",
+          req,
+          logUrl: req.originalUrl || "/api/order/mark-return-received",
+        });
+      } catch (err) {
+        console.error(
+          "[order_mark_return_received] stock transition failed:",
+          err?.message || err,
+        );
+      }
+    }
+
+    saved = await Order.findOneAndUpdate(
+      { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
+      { $set },
+      { new: true, runValidators: true },
+    ).lean();
+    if (!saved) {
+      return res.status(404).json({
+        success: false,
+        status: 404,
+        error: "Order not found",
+      });
+    }
+
+    if (needsReturnReceivedStatus) {
+      statusChanged = true;
+      try {
+        await recordOrderStatusUpdate({
+          orderId: order._id,
+          orderStatus: "return_received",
+          companyId,
+          source: "oms",
+          userId: actorUserId,
+        });
+      } catch (err) {
+        console.error(
+          "[order_mark_return_received] status history failed:",
+          err?.message || err,
+        );
+      }
+    }
+  }
+
+  let message = "Order marked return received";
+  if (alreadyReturnReceived && !statusChanged && !needsWebsiteReturn) {
+    message = "Order is already return received";
+  } else if (alreadyReturnReceived && statusChanged) {
+    message = "Order status set to return_received";
+  } else if (alreadyReturnReceived && needsWebsiteReturn && !statusChanged) {
+    message = "Store status set to return";
+  } else if (!alreadyReturnReceived && statusChanged) {
+    message = "Order marked return received and status updated";
+  }
+
+  return res.status(200).json({
+    success: true,
+    status: 200,
+    message,
+    already_return_received: alreadyReturnReceived,
+    order_status: saved.order_status || null,
+    data: {
+      order: {
+        _id: saved._id,
+        order_no: saved.order_no,
+        name: saved.name,
+        phone: saved.phone,
+        courier_tracking_number: saved.courier_tracking_number,
+        order_status: saved.order_status || null,
+        order_website_status: saved.order_website_status || null,
+        tags: saved.tags || [],
+        returned_received_timestamp: saved.returned_received_timestamp || null,
+        return_received_by: saved.return_received_by || null,
+      },
+    },
+  });
+}
+
+/**
+ * POST /api/order/shipment-payment-by-tracking
+ * Body: {
+ *   tracking_no,
+ *   order_shipment_cost,
+ *   order_shipment_cod_received?,
+ *   order_shipment_period?,
+ *   order_shipment_weight_charged?
+ * }
+ * Saves those order fields by CN and adds tag `payment_received`.
+ */
+async function order_shipment_payment_by_tracking(req, res) {
+  const tracking = String(
+    req.body?.tracking_no ??
+      req.body?.trackingNo ??
+      req.body?.tracking_number ??
+      req.body?.trackingNumber ??
+      req.body?.code ??
+      req.body?.barcode ??
+      "",
+  ).trim();
+  if (!tracking) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "tracking_no is required",
+      type: "validation",
+    });
+  }
+
+  const parseNumber = (value, { required = false, field } = {}) => {
+    if (value == null || value === "") {
+      if (required) {
+        const err = new Error(`${field} is required`);
+        err.status = 400;
+        throw err;
+      }
+      return null;
+    }
+    const n = Number(value);
+    if (!Number.isFinite(n)) {
+      const err = new Error(`${field} must be a number`);
+      err.status = 400;
+      throw err;
+    }
+    return n;
+  };
+
+  let orderShipmentCost;
+  let orderShipmentCodReceived = null;
+  let orderShipmentPeriod = null;
+  let orderShipmentWeightCharged = null;
+  try {
+    orderShipmentCost = parseNumber(
+      req.body?.order_shipment_cost ??
+        req.body?.orderShipmentCost ??
+        req.body?.shipping_charges ??
+        req.body?.shippingCharges,
+      { required: true, field: "order_shipment_cost" },
+    );
+    orderShipmentCodReceived = parseNumber(
+      req.body?.order_shipment_cod_received ??
+        req.body?.orderShipmentCodReceived ??
+        req.body?.cod_amount ??
+        req.body?.codAmount,
+      { field: "order_shipment_cod_received" },
+    );
+    const periodRaw =
+      req.body?.order_shipment_period ?? req.body?.orderShipmentPeriod ?? null;
+    if (periodRaw != null && String(periodRaw).trim() !== "") {
+      orderShipmentPeriod = String(periodRaw).trim();
+    }
+    orderShipmentWeightCharged = parseNumber(
+      req.body?.order_shipment_weight_charged ??
+        req.body?.orderShipmentWeightCharged,
+      { field: "order_shipment_weight_charged" },
+    );
+  } catch (err) {
+    return res.status(err.status || 400).json({
+      success: false,
+      status: err.status || 400,
+      error: err.message || "Invalid payload",
+      type: "validation",
+    });
+  }
+
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId || !mongoose.Types.ObjectId.isValid(String(companyId))) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "company_id is required",
+      type: "validation",
+    });
+  }
+
+  const base = {
+    company_id: companyId,
+    status: "active",
+    deletedAt: null,
+  };
+  const trackingCandidates = [
+    ...new Set([tracking, tracking.toLowerCase(), tracking.toUpperCase()]),
+  ];
+
+  let order = await Order.findOne({
+    ...base,
+    $or: [
+      { courier_tracking_number: { $in: trackingCandidates } },
+      { tracking_number: { $in: trackingCandidates } },
+    ],
+  }).lean();
+
+  if (!order) {
+    const Shipment = getCourierShipmentModel();
+    if (Shipment) {
+      const shipment = await Shipment.findOne({
+        company_id: companyId,
+        deletedAt: null,
+        tracking_number: { $in: trackingCandidates },
+      })
+        .sort({ createdAt: -1, created_at: -1 })
+        .lean();
+      if (shipment?.order_id) {
+        order = await Order.findOne({ ...base, _id: shipment.order_id }).lean();
+      }
+    }
+  }
+
+  if (!order) {
+    return res.status(404).json({
+      success: false,
+      status: 404,
+      error: "No order found for this tracking number",
+      tracking_no: tracking,
+      type: "not_found",
+    });
+  }
+
+  const actorUserId = coalesceObjectId(req.user?._id);
+  const $set = {
+    order_shipment_cost: orderShipmentCost,
+  };
+  // Always persist when provided (including 0). Native update below so a
+  // stale mongoose schema cannot strip order_shipment_cod_received.
+  if (orderShipmentCodReceived != null) {
+    $set.order_shipment_cod_received = orderShipmentCodReceived;
+  }
+  if (orderShipmentPeriod != null) $set.order_shipment_period = orderShipmentPeriod;
+  if (orderShipmentWeightCharged != null) {
+    $set.order_shipment_weight_charged = orderShipmentWeightCharged;
+  }
+  if (actorUserId) $set.updated_by = actorUserId;
+
+  const orderObjectId =
+    order._id instanceof mongoose.Types.ObjectId
+      ? order._id
+      : new mongoose.Types.ObjectId(String(order._id));
+  const filterCandidates = [
+    {
+      _id: orderObjectId,
+      company_id: companyId,
+      status: "active",
+      deletedAt: null,
+    },
+    {
+      _id: orderObjectId,
+      company_id: String(companyId),
+      status: "active",
+      deletedAt: null,
+    },
+  ];
+
+  let updatedOrder = null;
+  for (const filter of filterCandidates) {
+    const nativeResult = await Order.collection.findOneAndUpdate(
+      filter,
+      {
+        $set,
+        $addToSet: { tags: "payment_received" },
+      },
+      { returnDocument: "after" },
+    );
+    const doc =
+      nativeResult && nativeResult.value !== undefined
+        ? nativeResult.value
+        : nativeResult;
+    if (doc) {
+      updatedOrder = doc;
+      break;
+    }
+  }
+
+  if (!updatedOrder) {
+    return res.status(404).json({
+      success: false,
+      status: 404,
+      error: "Order not found",
+      type: "not_found",
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    status: 200,
+    message: "Shipment payment saved and payment_received tagged",
+    data: {
+      order: {
+        _id: updatedOrder._id,
+        order_no: updatedOrder.order_no,
+        courier_tracking_number: updatedOrder.courier_tracking_number,
+        order_shipment_cost: updatedOrder.order_shipment_cost,
+        order_shipment_cod_received: updatedOrder.order_shipment_cod_received,
+        order_shipment_period: updatedOrder.order_shipment_period,
+        order_shipment_weight_charged: updatedOrder.order_shipment_weight_charged,
+        tags: updatedOrder.tags || [],
+      },
+    },
+  });
+}
+
+/**
+ * POST /api/order/import-courier-shipment-fields
+ * Body: { rows: [{ tracking_number, order_shipment_cost, order_shipment_cod_received?, order_shipment_period?, order_shipment_weight_charged? }] }
+ * Matches orders by courier tracking / CN, writes shipment settlement fields,
+ * and adds tag `payment_received`.
+ */
+async function order_import_courier_shipment_fields(req, res) {
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId || !mongoose.Types.ObjectId.isValid(String(companyId))) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "company_id is required",
+      type: "validation",
+    });
+  }
+
+  const rawRows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (!rawRows.length) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "rows is required",
+      details: "Send { rows: [{ tracking_number, order_shipment_cost, ... }] }",
+      type: "validation",
+    });
+  }
+
+  const parseOptionalNumber = (value) => {
+    if (value == null || value === "") return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const normalized = [];
+  const invalid = [];
+  for (let i = 0; i < rawRows.length; i += 1) {
+    const row = rawRows[i] || {};
+    const tracking = String(
+      row.tracking_number ?? row.trackingNumber ?? row.parcel_no ?? row.ParcelNo ?? "",
+    )
+      .trim();
+    const costRaw = row.order_shipment_cost ?? row.orderShipmentCost;
+    const cost =
+      costRaw == null || costRaw === "" ? NaN : Number(costRaw);
+    if (!tracking) {
+      invalid.push({ index: i, error: "missing tracking_number" });
+      continue;
+    }
+    if (!Number.isFinite(cost)) {
+      invalid.push({
+        index: i,
+        tracking,
+        error: "order_shipment_cost is required and must be a number",
+      });
+      continue;
+    }
+    const periodRaw =
+      row.order_shipment_period ?? row.orderShipmentPeriod ?? null;
+    const period =
+      periodRaw == null || String(periodRaw).trim() === ""
+        ? null
+        : String(periodRaw).trim();
+    const codReceived = parseOptionalNumber(
+      row.order_shipment_cod_received ??
+        row.orderShipmentCodReceived ??
+        row.cod_amount ??
+        row.codAmount,
+    );
+    const weight = parseOptionalNumber(
+      row.order_shipment_weight_charged ?? row.orderShipmentWeightCharged,
+    );
+    normalized.push({
+      tracking,
+      trackingKey: tracking.toLowerCase(),
+      order_shipment_cost: cost,
+      order_shipment_cod_received: codReceived,
+      order_shipment_period: period,
+      order_shipment_weight_charged: weight,
+    });
+  }
+
+  if (!normalized.length) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "No valid shipment rows",
+      details: invalid,
+      type: "validation",
+    });
+  }
+
+  const trackingKeys = [...new Set(normalized.map((row) => row.trackingKey))];
+  const trackingCandidates = [
+    ...new Set(
+      normalized.flatMap((row) => [
+        row.tracking,
+        row.trackingKey,
+        row.tracking.toUpperCase(),
+        row.tracking.toLowerCase(),
+      ]),
+    ),
+  ];
+  const base = {
+    company_id: companyId,
+    status: "active",
+    deletedAt: null,
+  };
+
+  const orders = await Order.find({
+    ...base,
+    $or: [
+      { courier_tracking_number: { $in: trackingCandidates } },
+      { tracking_number: { $in: trackingCandidates } },
+    ],
+  })
+    .select(
+      "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_cod_received order_shipment_period order_shipment_weight_charged",
+    )
+    .lean();
+
+  const byTracking = new Map();
+  for (const order of orders) {
+    for (const raw of [order.courier_tracking_number, order.tracking_number]) {
+      const key = String(raw || "").trim().toLowerCase();
+      if (key && !byTracking.has(key)) byTracking.set(key, order);
+    }
+  }
+
+  // Fallback: unresolved CNs via courier_shipments.
+  const missingKeys = trackingKeys.filter((key) => !byTracking.has(key));
+  if (missingKeys.length) {
+    const Shipment = getCourierShipmentModel();
+    if (Shipment) {
+      const shipments = await Shipment.find({
+        company_id: companyId,
+        deletedAt: null,
+        tracking_number: {
+          $in: missingKeys.concat(
+            missingKeys.map((key) => key.toUpperCase()),
+            missingKeys.map((key) => key.toLowerCase()),
+          ),
+        },
+      })
+        .select("tracking_number order_id")
+        .sort({ createdAt: -1, created_at: -1 })
+        .lean();
+      const orderIds = [
+        ...new Set(
+          shipments
+            .map((shipment) => String(shipment?.order_id || "").trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (orderIds.length) {
+        const linkedOrders = await Order.find({
+          ...base,
+          _id: { $in: orderIds },
+        })
+          .select(
+            "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_cod_received order_shipment_period order_shipment_weight_charged",
+          )
+          .lean();
+        const orderById = new Map(
+          linkedOrders.map((order) => [String(order._id), order]),
+        );
+        for (const shipment of shipments) {
+          const key = String(shipment?.tracking_number || "")
+            .trim()
+            .toLowerCase();
+          const order = orderById.get(String(shipment?.order_id || "").trim());
+          if (key && order && !byTracking.has(key)) byTracking.set(key, order);
+        }
+      }
+    }
+  }
+
+  const actorUserId = coalesceObjectId(req.user?._id);
+  const ops = [];
+  const updated = [];
+  const notFound = [];
+  const seenOrderIds = new Set();
+
+  for (const row of normalized) {
+    const order = byTracking.get(row.trackingKey);
+    if (!order) {
+      notFound.push(row.tracking);
+      continue;
+    }
+    const orderId = String(order._id);
+    if (seenOrderIds.has(orderId)) continue;
+    seenOrderIds.add(orderId);
+
+    const $set = {
+      order_shipment_cost: row.order_shipment_cost,
+    };
+    if (row.order_shipment_cod_received != null) {
+      $set.order_shipment_cod_received = row.order_shipment_cod_received;
+    }
+    if (row.order_shipment_period != null) {
+      $set.order_shipment_period = row.order_shipment_period;
+    }
+    if (row.order_shipment_weight_charged != null) {
+      $set.order_shipment_weight_charged = row.order_shipment_weight_charged;
+    }
+    if (actorUserId) $set.updated_by = actorUserId;
+
+    ops.push({
+      updateOne: {
+        filter: { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
+        update: {
+          $set,
+          $addToSet: { tags: "payment_received" },
+        },
+      },
+    });
+    updated.push({
+      order_id: order._id,
+      order_no: order.order_no || null,
+      tracking_number: row.tracking,
+      order_shipment_cost: row.order_shipment_cost,
+      order_shipment_cod_received: row.order_shipment_cod_received,
+      order_shipment_period: row.order_shipment_period,
+      order_shipment_weight_charged: row.order_shipment_weight_charged,
+      tag: "payment_received",
+    });
+  }
+
+  if (ops.length) {
+    await Order.bulkWrite(ops, { ordered: false });
+  }
+
+  return res.status(200).json({
+    success: true,
+    status: 200,
+    message: "Courier shipment fields imported and payment_received tagged",
+    data: {
+      matched: updated.length,
+      updated,
+      not_found: [...new Set(notFound)],
+      invalid,
+      total_rows: rawRows.length,
     },
   });
 }
@@ -9274,6 +10050,9 @@ module.exports = {
   order_update_tags,
   order_sync_critical_tag,
   order_mark_packed_by_scan,
+  order_mark_return_received,
+  order_import_courier_shipment_fields,
+  order_shipment_payment_by_tracking,
   order_confirm_by_sms,
   order_confirm_by_email,
   order_confirm_by_whatsapp,
