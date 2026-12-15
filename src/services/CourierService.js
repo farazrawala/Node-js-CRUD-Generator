@@ -715,10 +715,18 @@ async function createShipment(orderId, options = {}) {
     try {
       const courierRef =
         options.courierId || config?._legacy_id || config?._id || null;
+      const OrderModel = mongoose.model("order");
+      const websiteStatus =
+        typeof OrderModel.mapPosOrderStatusToWebsiteStatus === "function"
+          ? OrderModel.mapPosOrderStatusToWebsiteStatus("packed")
+          : "packed";
       const orderUpdate = {
         order_status: "packed",
         courier_tracking_number: String(result.trackingNumber || ""),
       };
+      if (websiteStatus) {
+        orderUpdate.order_website_status = websiteStatus;
+      }
       if (courierRef) {
         orderUpdate.courier_id = courierRef;
       }

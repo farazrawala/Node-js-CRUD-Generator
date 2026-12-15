@@ -1525,10 +1525,12 @@ function mapShopifyOrderStatus(
     return "delivered";
   }
   if (fulf === "fulfilled" || fulf === "partial") {
+    // Only real courier movement upgrades past packed. Booking pushes a
+    // Shopify fulfillment immediately, which must stay packed until transit.
     if (ship === "out_for_delivery" || ship === "in_transit") {
       return "in_transit";
     }
-    return "in_transit";
+    return "packed";
   }
 
   if (fin === "paid") {
@@ -1634,8 +1636,14 @@ function resolveOrderWebsiteStatus(remoteOrder, store) {
       raw = "cancelled";
     } else if (ship === "delivered") {
       raw = "delivered";
-    } else if (fulf === "fulfilled" || fulf === "partial") {
+    } else if (
+      ship === "out_for_delivery" ||
+      ship === "in_transit"
+    ) {
       raw = "shipped";
+    } else if (fulf === "fulfilled" || fulf === "partial") {
+      // Fulfilled after OMS booking ≠ shipped; wait for a transit shipment_status.
+      raw = "packed";
     } else if (fin === "paid" || fin === "partially_paid") {
       raw = "confirmed";
     } else {
@@ -2016,8 +2024,14 @@ function mapTrackingStatusToShopifyFulfillmentEvent(trackingStatus, orderStatus)
   }
 
   if (/unbooked|pending/.test(s)) return "confirmed";
+  if (/pickup\s*request\s*not\s*send|consignment\s*booked/.test(s)) {
+    return "confirmed";
+  }
   if (/booked|created|consignment/.test(s)) return "confirmed";
-  if (/pick/.test(s)) return "picked_up";
+  // "Pickup Request not Send" must not match /pick/ as picked_up.
+  if (/picked[\s_-]*up|pickup|collected/.test(s) && !/request/.test(s)) {
+    return "picked_up";
+  }
   // Before /deliver/: "Shipment - Delivery Unsuccessful" is not a delivery.
   if (/unsuccessful|undeliver|attempt/.test(s)) return "attempted_delivery";
   if (/fail|exception/.test(s)) return "failure";
