@@ -178,6 +178,7 @@ const ORDER_WEBSITE_STATUS_VALUES = [
   "delivered",
   "cancelled",
   "refunded",
+  "return",
   // WooCommerce order statuses
   "processing",
   "on-hold",
@@ -216,7 +217,7 @@ const POS_TO_WEBSITE_STATUS = Object.freeze({
   failed: "failed",
   on_hold: "on-hold",
   return: "refunded",
-  return_received: "refunded",
+  return_received: "return",
   shipment_cancel: "pending",
   duplicate: "voided",
   products_skipped: "on-hold",

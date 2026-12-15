@@ -7486,7 +7486,7 @@ const POS_TO_WEBSITE_STATUS_FALLBACK = Object.freeze({
   failed: "failed",
   on_hold: "on-hold",
   return: "refunded",
-  return_received: "refunded",
+  return_received: "return",
   shipment_cancel: "pending",
   duplicate: "voided",
   products_skipped: "on-hold",
@@ -9205,8 +9205,8 @@ async function order_mark_return_received(req, res) {
     }
     if (needsReturnReceivedStatus) {
       $set.order_status = "return_received";
-      const websiteStatus = resolveWebsiteStatusForPosChange(req, "return_received");
-      if (websiteStatus) $set.order_website_status = websiteStatus;
+      // Store/website badge: return (not refunded).
+      $set.order_website_status = "return";
     }
     if (actorUserId) $set.updated_by = actorUserId;
 

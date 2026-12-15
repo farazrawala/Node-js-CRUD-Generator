@@ -35,7 +35,7 @@ const POS_TO_WEBSITE_CASES = [
   ["on_hold", "on-hold"],
   ["products_skipped", "on-hold"],
   ["return", "refunded"],
-  ["return_received", "refunded"],
+  ["return_received", "return"],
 ];
 
 /** POS status → Shopify Fulfillment Orders sync action (push_order). */
