@@ -9439,6 +9439,8 @@ async function order_shipment_payment_by_tracking(req, res) {
   const $set = {
     order_shipment_cost: orderShipmentCost,
   };
+  // Always persist when provided (including 0). Native update below so a
+  // stale mongoose schema cannot strip order_shipment_cod_received.
   if (orderShipmentCodReceived != null) {
     $set.order_shipment_cod_received = orderShipmentCodReceived;
   }
@@ -9448,14 +9450,44 @@ async function order_shipment_payment_by_tracking(req, res) {
   }
   if (actorUserId) $set.updated_by = actorUserId;
 
-  const updatedOrder = await Order.findOneAndUpdate(
-    { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
+  const orderObjectId =
+    order._id instanceof mongoose.Types.ObjectId
+      ? order._id
+      : new mongoose.Types.ObjectId(String(order._id));
+  const filterCandidates = [
     {
-      $set,
-      $addToSet: { tags: "payment_received" },
+      _id: orderObjectId,
+      company_id: companyId,
+      status: "active",
+      deletedAt: null,
     },
-    { new: true, runValidators: true },
-  ).lean();
+    {
+      _id: orderObjectId,
+      company_id: String(companyId),
+      status: "active",
+      deletedAt: null,
+    },
+  ];
+
+  let updatedOrder = null;
+  for (const filter of filterCandidates) {
+    const nativeResult = await Order.collection.findOneAndUpdate(
+      filter,
+      {
+        $set,
+        $addToSet: { tags: "payment_received" },
+      },
+      { returnDocument: "after" },
+    );
+    const doc =
+      nativeResult && nativeResult.value !== undefined
+        ? nativeResult.value
+        : nativeResult;
+    if (doc) {
+      updatedOrder = doc;
+      break;
+    }
+  }
 
   if (!updatedOrder) {
     return res.status(404).json({
@@ -9487,7 +9519,7 @@ async function order_shipment_payment_by_tracking(req, res) {
 
 /**
  * POST /api/order/import-courier-shipment-fields
- * Body: { rows: [{ tracking_number, order_shipment_cost, order_shipment_period?, order_shipment_weight_charged? }] }
+ * Body: { rows: [{ tracking_number, order_shipment_cost, order_shipment_cod_received?, order_shipment_period?, order_shipment_weight_charged? }] }
  * Matches orders by courier tracking / CN, writes shipment settlement fields,
  * and adds tag `payment_received`.
  */
@@ -9548,6 +9580,12 @@ async function order_import_courier_shipment_fields(req, res) {
       periodRaw == null || String(periodRaw).trim() === ""
         ? null
         : String(periodRaw).trim();
+    const codReceived = parseOptionalNumber(
+      row.order_shipment_cod_received ??
+        row.orderShipmentCodReceived ??
+        row.cod_amount ??
+        row.codAmount,
+    );
     const weight = parseOptionalNumber(
       row.order_shipment_weight_charged ?? row.orderShipmentWeightCharged,
     );
@@ -9555,6 +9593,7 @@ async function order_import_courier_shipment_fields(req, res) {
       tracking,
       trackingKey: tracking.toLowerCase(),
       order_shipment_cost: cost,
+      order_shipment_cod_received: codReceived,
       order_shipment_period: period,
       order_shipment_weight_charged: weight,
     });
@@ -9595,7 +9634,7 @@ async function order_import_courier_shipment_fields(req, res) {
     ],
   })
     .select(
-      "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_period order_shipment_weight_charged",
+      "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_cod_received order_shipment_period order_shipment_weight_charged",
     )
     .lean();
 
@@ -9638,7 +9677,7 @@ async function order_import_courier_shipment_fields(req, res) {
           _id: { $in: orderIds },
         })
           .select(
-            "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_period order_shipment_weight_charged",
+            "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_cod_received order_shipment_period order_shipment_weight_charged",
           )
           .lean();
         const orderById = new Map(
@@ -9674,6 +9713,9 @@ async function order_import_courier_shipment_fields(req, res) {
     const $set = {
       order_shipment_cost: row.order_shipment_cost,
     };
+    if (row.order_shipment_cod_received != null) {
+      $set.order_shipment_cod_received = row.order_shipment_cod_received;
+    }
     if (row.order_shipment_period != null) {
       $set.order_shipment_period = row.order_shipment_period;
     }
@@ -9696,6 +9738,7 @@ async function order_import_courier_shipment_fields(req, res) {
       order_no: order.order_no || null,
       tracking_number: row.tracking,
       order_shipment_cost: row.order_shipment_cost,
+      order_shipment_cod_received: row.order_shipment_cod_received,
       order_shipment_period: row.order_shipment_period,
       order_shipment_weight_charged: row.order_shipment_weight_charged,
       tag: "payment_received",
