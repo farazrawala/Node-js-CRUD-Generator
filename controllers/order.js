@@ -9191,11 +9191,13 @@ async function order_mark_return_received(req, res) {
   const previousTags = (order.tags || []).map((tag) => String(tag).trim()).filter(Boolean);
   const alreadyReturnReceived = previousTags.includes("return_received");
   const previousStatus = String(order.order_status || "").trim();
+  const previousWebsite = String(order.order_website_status || "").trim();
   const needsReturnReceivedStatus = previousStatus !== "return_received";
+  const needsWebsiteReturn = previousWebsite.toLowerCase() !== "return";
   let saved = order;
   let statusChanged = false;
 
-  if (!alreadyReturnReceived || needsReturnReceivedStatus) {
+  if (!alreadyReturnReceived || needsReturnReceivedStatus || needsWebsiteReturn) {
     const actorUserId = coalesceObjectId(req.user?._id);
     const $set = {};
     if (!alreadyReturnReceived) {
@@ -9205,7 +9207,9 @@ async function order_mark_return_received(req, res) {
     }
     if (needsReturnReceivedStatus) {
       $set.order_status = "return_received";
-      // Store/website badge: return (not refunded).
+    }
+    // Store/website badge: return (not refunded), including re-scan fix-ups.
+    if (needsWebsiteReturn || needsReturnReceivedStatus) {
       $set.order_website_status = "return";
     }
     if (actorUserId) $set.updated_by = actorUserId;
@@ -9259,10 +9263,12 @@ async function order_mark_return_received(req, res) {
   }
 
   let message = "Order marked return received";
-  if (alreadyReturnReceived && !statusChanged) {
+  if (alreadyReturnReceived && !statusChanged && !needsWebsiteReturn) {
     message = "Order is already return received";
   } else if (alreadyReturnReceived && statusChanged) {
     message = "Order status set to return_received";
+  } else if (alreadyReturnReceived && needsWebsiteReturn && !statusChanged) {
+    message = "Store status set to return";
   } else if (!alreadyReturnReceived && statusChanged) {
     message = "Order marked return received and status updated";
   }

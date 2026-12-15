@@ -2355,6 +2355,7 @@ function mapPosOrderStatusToWoo(posStatus) {
     failed: "failed",
     refunded: "refunded",
     return: "refunded",
+    // WooCommerce has no "return" status; keep refunded for the store API only.
     return_received: "refunded",
     shipment_cancel: "processing",
     duplicate: "cancelled",
