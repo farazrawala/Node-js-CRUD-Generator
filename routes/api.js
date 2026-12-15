@@ -175,6 +175,7 @@ const {
   order_sync_critical_tag,
   order_mark_packed_by_scan,
   order_mark_return_received,
+  order_import_courier_shipment_fields,
   order_confirm_by_sms,
   order_confirm_by_email,
   order_confirm_by_whatsapp,
@@ -1085,6 +1086,10 @@ router.patch("/order/update-tags/:id", order_update_tags);
 router.post("/order/update-tags/:id", order_update_tags);
 router.post("/order/mark-packed-by-scan", order_mark_packed_by_scan);
 router.post("/order/mark-return-received", order_mark_return_received);
+router.post(
+  "/order/import-courier-shipment-fields",
+  order_import_courier_shipment_fields,
+);
 router.patch("/order/confirm-by-sms/:id", order_confirm_by_sms);
 router.post("/order/confirm-by-sms/:id", order_confirm_by_sms);
 router.patch("/order/confirm-by-email/:id", order_confirm_by_email);

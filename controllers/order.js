@@ -9296,6 +9296,236 @@ async function order_mark_return_received(req, res) {
   });
 }
 
+/**
+ * POST /api/order/import-courier-shipment-fields
+ * Body: { rows: [{ tracking_number, order_shipment_cost, order_shipment_period?, order_shipment_weight_charged? }] }
+ * Matches orders by courier tracking / CN and writes shipment settlement fields.
+ */
+async function order_import_courier_shipment_fields(req, res) {
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId || !mongoose.Types.ObjectId.isValid(String(companyId))) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "company_id is required",
+      type: "validation",
+    });
+  }
+
+  const rawRows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (!rawRows.length) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "rows is required",
+      details: "Send { rows: [{ tracking_number, order_shipment_cost, ... }] }",
+      type: "validation",
+    });
+  }
+
+  const parseOptionalNumber = (value) => {
+    if (value == null || value === "") return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const normalized = [];
+  const invalid = [];
+  for (let i = 0; i < rawRows.length; i += 1) {
+    const row = rawRows[i] || {};
+    const tracking = String(
+      row.tracking_number ?? row.trackingNumber ?? row.parcel_no ?? row.ParcelNo ?? "",
+    )
+      .trim();
+    const costRaw = row.order_shipment_cost ?? row.orderShipmentCost;
+    const cost =
+      costRaw == null || costRaw === "" ? NaN : Number(costRaw);
+    if (!tracking) {
+      invalid.push({ index: i, error: "missing tracking_number" });
+      continue;
+    }
+    if (!Number.isFinite(cost)) {
+      invalid.push({
+        index: i,
+        tracking,
+        error: "order_shipment_cost is required and must be a number",
+      });
+      continue;
+    }
+    const periodRaw =
+      row.order_shipment_period ?? row.orderShipmentPeriod ?? null;
+    const period =
+      periodRaw == null || String(periodRaw).trim() === ""
+        ? null
+        : String(periodRaw).trim();
+    const weight = parseOptionalNumber(
+      row.order_shipment_weight_charged ?? row.orderShipmentWeightCharged,
+    );
+    normalized.push({
+      tracking,
+      trackingKey: tracking.toLowerCase(),
+      order_shipment_cost: cost,
+      order_shipment_period: period,
+      order_shipment_weight_charged: weight,
+    });
+  }
+
+  if (!normalized.length) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "No valid shipment rows",
+      details: invalid,
+      type: "validation",
+    });
+  }
+
+  const trackingKeys = [...new Set(normalized.map((row) => row.trackingKey))];
+  const trackingCandidates = [
+    ...new Set(
+      normalized.flatMap((row) => [
+        row.tracking,
+        row.trackingKey,
+        row.tracking.toUpperCase(),
+        row.tracking.toLowerCase(),
+      ]),
+    ),
+  ];
+  const base = {
+    company_id: companyId,
+    status: "active",
+    deletedAt: null,
+  };
+
+  const orders = await Order.find({
+    ...base,
+    $or: [
+      { courier_tracking_number: { $in: trackingCandidates } },
+      { tracking_number: { $in: trackingCandidates } },
+    ],
+  })
+    .select(
+      "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_period order_shipment_weight_charged",
+    )
+    .lean();
+
+  const byTracking = new Map();
+  for (const order of orders) {
+    for (const raw of [order.courier_tracking_number, order.tracking_number]) {
+      const key = String(raw || "").trim().toLowerCase();
+      if (key && !byTracking.has(key)) byTracking.set(key, order);
+    }
+  }
+
+  // Fallback: unresolved CNs via courier_shipments.
+  const missingKeys = trackingKeys.filter((key) => !byTracking.has(key));
+  if (missingKeys.length) {
+    const Shipment = getCourierShipmentModel();
+    if (Shipment) {
+      const shipments = await Shipment.find({
+        company_id: companyId,
+        deletedAt: null,
+        tracking_number: {
+          $in: missingKeys.concat(
+            missingKeys.map((key) => key.toUpperCase()),
+            missingKeys.map((key) => key.toLowerCase()),
+          ),
+        },
+      })
+        .select("tracking_number order_id")
+        .sort({ createdAt: -1, created_at: -1 })
+        .lean();
+      const orderIds = [
+        ...new Set(
+          shipments
+            .map((shipment) => String(shipment?.order_id || "").trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (orderIds.length) {
+        const linkedOrders = await Order.find({
+          ...base,
+          _id: { $in: orderIds },
+        })
+          .select(
+            "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_period order_shipment_weight_charged",
+          )
+          .lean();
+        const orderById = new Map(
+          linkedOrders.map((order) => [String(order._id), order]),
+        );
+        for (const shipment of shipments) {
+          const key = String(shipment?.tracking_number || "")
+            .trim()
+            .toLowerCase();
+          const order = orderById.get(String(shipment?.order_id || "").trim());
+          if (key && order && !byTracking.has(key)) byTracking.set(key, order);
+        }
+      }
+    }
+  }
+
+  const actorUserId = coalesceObjectId(req.user?._id);
+  const ops = [];
+  const updated = [];
+  const notFound = [];
+  const seenOrderIds = new Set();
+
+  for (const row of normalized) {
+    const order = byTracking.get(row.trackingKey);
+    if (!order) {
+      notFound.push(row.tracking);
+      continue;
+    }
+    const orderId = String(order._id);
+    if (seenOrderIds.has(orderId)) continue;
+    seenOrderIds.add(orderId);
+
+    const $set = {
+      order_shipment_cost: row.order_shipment_cost,
+    };
+    if (row.order_shipment_period != null) {
+      $set.order_shipment_period = row.order_shipment_period;
+    }
+    if (row.order_shipment_weight_charged != null) {
+      $set.order_shipment_weight_charged = row.order_shipment_weight_charged;
+    }
+    if (actorUserId) $set.updated_by = actorUserId;
+
+    ops.push({
+      updateOne: {
+        filter: { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
+        update: { $set },
+      },
+    });
+    updated.push({
+      order_id: order._id,
+      order_no: order.order_no || null,
+      tracking_number: row.tracking,
+      order_shipment_cost: row.order_shipment_cost,
+      order_shipment_period: row.order_shipment_period,
+      order_shipment_weight_charged: row.order_shipment_weight_charged,
+    });
+  }
+
+  if (ops.length) {
+    await Order.bulkWrite(ops, { ordered: false });
+  }
+
+  return res.status(200).json({
+    success: true,
+    status: 200,
+    message: "Courier shipment fields imported",
+    data: {
+      matched: updated.length,
+      updated,
+      not_found: [...new Set(notFound)],
+      invalid,
+      total_rows: rawRows.length,
+    },
+  });
+}
+
 function criticalTagAction(order) {
   const critical = Order.shouldMarkCritical(order);
   const had = Array.isArray(order.tags) && order.tags.includes("critical");
@@ -9568,6 +9798,7 @@ module.exports = {
   order_sync_critical_tag,
   order_mark_packed_by_scan,
   order_mark_return_received,
+  order_import_courier_shipment_fields,
   order_confirm_by_sms,
   order_confirm_by_email,
   order_confirm_by_whatsapp,
