@@ -61,6 +61,7 @@ const ORDER_STATUS_VALUES = [
   "confirmed", // Confirmed for fulfillment
   "duplicate", // Marked duplicate
   "packed", // Packed
+  "dispatched", // Packing desk / handed to courier desk
   "products_skipped", // Products skipped
   "delivered", // Delivered
   "draft", // Draft / not finalized
@@ -109,6 +110,7 @@ const ORDER_STATUS_STOCK = Object.freeze({
     "placed",
     "confirmed",
     "packed",
+    "dispatched",
     "delivered",
     "in_transit",
     // "pending_payment",
@@ -206,6 +208,7 @@ const POS_TO_WEBSITE_STATUS = Object.freeze({
   processing: "processing",
   active: "processing",
   packed: "packed",
+  dispatched: "packed",
   in_transit: "shipped",
   delivered: "delivered",
   completed: "completed",
@@ -250,7 +253,7 @@ const ORDER_STATUS_GROUPS = {
     "shipment_cancel",
   ]),
   /** Physical / digital fulfillment */
-  fulfillment: new Set(["packed", "in_transit", "shipped", "delivered"]),
+  fulfillment: new Set(["packed", "dispatched", "in_transit", "shipped", "delivered"]),
   /** Closed — no further fulfillment; adjust stock/GL rules carefully per value */
   terminal: new Set(["completed", "cancelled", "refunded", "failed"]),
 };
@@ -1234,6 +1237,7 @@ async function softDeleteDuplicateImportedOrders(coll) {
     completed: 100,
     in_transit: 80,
     shipped: 80,
+    dispatched: 75,
     packed: 70,
     processing: 60,
     active: 60,

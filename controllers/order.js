@@ -7478,6 +7478,7 @@ const POS_TO_WEBSITE_STATUS_FALLBACK = Object.freeze({
   processing: "processing",
   active: "processing",
   packed: "packed",
+  dispatched: "packed",
   in_transit: "shipped",
   delivered: "delivered",
   completed: "completed",
@@ -8964,7 +8965,7 @@ async function order_reset_no_label_print(req, res) {
 /**
  * POST /api/order/mark-packed-by-scan
  * Body: { code } — courier tracking barcode or order number.
- * Adds the `packed` tag and sets packed_timestamp when it was not already packed.
+ * Adds the `packed` tag (once) and sets POS `order_status` to `dispatched`.
  */
 async function order_mark_packed_by_scan(req, res) {
   const code = String(req.body?.code ?? req.body?.barcode ?? "").trim();
@@ -9022,15 +9023,41 @@ async function order_mark_packed_by_scan(req, res) {
 
   const previousTags = (order.tags || []).map((tag) => String(tag).trim()).filter(Boolean);
   const alreadyPacked = previousTags.includes("packed");
+  const previousStatus = String(order.order_status || "").trim();
+  const needsDispatched = previousStatus !== "dispatched";
   let saved = order;
+  let statusChanged = false;
 
-  if (!alreadyPacked) {
+  if (!alreadyPacked || needsDispatched) {
     const actorUserId = coalesceObjectId(req.user?._id);
-    const $set = {
-      tags: [...previousTags, "packed"],
-      packed_timestamp: new Date(),
-    };
+    const $set = {};
+    if (!alreadyPacked) {
+      $set.tags = [...previousTags, "packed"];
+      $set.packed_timestamp = new Date();
+    }
+    if (needsDispatched) {
+      $set.order_status = "dispatched";
+      const websiteStatus = resolveWebsiteStatusForPosChange(req, "dispatched");
+      if (websiteStatus) $set.order_website_status = websiteStatus;
+    }
     if (actorUserId) $set.updated_by = actorUserId;
+
+    if (needsDispatched) {
+      try {
+        await applyOrderStatusStockTransition({
+          order,
+          toStatus: "dispatched",
+          req,
+          logUrl: req.originalUrl || "/api/order/mark-packed-by-scan",
+        });
+      } catch (err) {
+        console.error(
+          "[order_mark_packed_by_scan] stock transition failed:",
+          err?.message || err,
+        );
+      }
+    }
+
     saved = await Order.findOneAndUpdate(
       { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
       { $set },
@@ -9043,13 +9070,41 @@ async function order_mark_packed_by_scan(req, res) {
         error: "Order not found",
       });
     }
+
+    if (needsDispatched) {
+      statusChanged = true;
+      try {
+        await recordOrderStatusUpdate({
+          orderId: order._id,
+          orderStatus: "dispatched",
+          companyId,
+          source: "oms",
+          userId: actorUserId,
+        });
+      } catch (err) {
+        console.error(
+          "[order_mark_packed_by_scan] status history failed:",
+          err?.message || err,
+        );
+      }
+    }
+  }
+
+  let message = "Order marked packed";
+  if (alreadyPacked && !statusChanged) {
+    message = "Order is already packed";
+  } else if (alreadyPacked && statusChanged) {
+    message = "Order status set to dispatched";
+  } else if (!alreadyPacked && statusChanged) {
+    message = "Order marked packed and set to dispatched";
   }
 
   return res.status(200).json({
     success: true,
     status: 200,
-    message: alreadyPacked ? "Order is already packed" : "Order marked packed",
+    message,
     already_packed: alreadyPacked,
+    order_status: saved.order_status || null,
     data: {
       order: {
         _id: saved._id,
@@ -9057,6 +9112,8 @@ async function order_mark_packed_by_scan(req, res) {
         name: saved.name,
         phone: saved.phone,
         courier_tracking_number: saved.courier_tracking_number,
+        order_status: saved.order_status || null,
+        order_website_status: saved.order_website_status || null,
         tags: saved.tags || [],
         packed_timestamp: saved.packed_timestamp || null,
       },

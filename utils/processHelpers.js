@@ -1552,6 +1552,7 @@ const POS_ORDER_STATUS_RANK = Object.freeze({
   processing: 3,
   active: 3,
   packed: 4,
+  dispatched: 5,
   in_transit: 5,
   // Legacy / invalid values previously written by older Shopify mappers
   completed: 6,
@@ -1985,7 +1986,7 @@ function mapPosOrderStatusToShopifyFulfillmentAction(posStatus) {
   if (s === "delivered" || s === "completed") {
     return "deliver";
   }
-  if (["packed", "in_transit", "shipped"].includes(s)) {
+  if (["packed", "dispatched", "in_transit", "shipped"].includes(s)) {
     return "ship_with_tracking";
   }
   if (
@@ -2346,6 +2347,7 @@ function mapPosOrderStatusToWoo(posStatus) {
     placed: "processing",
     active: "processing",
     packed: "processing",
+    dispatched: "processing",
     in_transit: "processing",
     delivered: "completed",
     completed: "completed",

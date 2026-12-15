@@ -2232,7 +2232,7 @@ async function appendTrackingEvent({
   });
 }
 
-const SHIPPING_ORDER_STATUSES = new Set(["packed", "in_transit"]);
+const SHIPPING_ORDER_STATUSES = new Set(["packed", "dispatched", "in_transit"]);
 
 /**
  * Request stand-in for order helpers called outside an HTTP request. They read
