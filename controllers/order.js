@@ -7380,6 +7380,8 @@ async function applyOrderStatusStockTransition({
         order_status: nextStatus,
       };
     }
+    // Existing OMS order lines may still point at SKUs later marked inactive.
+    // Status transitions must still deduct stock for those cart lines.
     const stock_updates = await applyOrderOutboundLines({
       lines,
       orderId,
@@ -7392,6 +7394,7 @@ async function applyOrderStatusStockTransition({
       allowInsufficientStock: allowAddToCartWhenStockInsufficient(
         req.user?.company_id,
       ),
+      allowInactiveProducts: true,
     });
     return {
       action: "out",
