@@ -422,24 +422,6 @@ const modelSchema = new mongoose.Schema(
       default: null,
       field_name: "Order Shipment Weight Charged",
     },
-    /** Courier shipping charges from settlement import. */
-    shipping_charges: {
-      type: Number,
-      default: null,
-      field_name: "Shipping Charges",
-    },
-    /** GST portion of courier shipping charges. */
-    shipping_charges_gst: {
-      type: Number,
-      default: null,
-      field_name: "Shipping Charges GST",
-    },
-    /** Cash handling fee from courier settlement. */
-    cash_handling_fee: {
-      type: Number,
-      default: null,
-      field_name: "Cash Handling Fee",
-    },
     address: {
       type: String,
       // required: true,
