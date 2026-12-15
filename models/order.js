@@ -97,6 +97,7 @@ const ORDER_TAG_VALUES = [
   "shipper_advise",
   "allow_to_open",
   "replacement",
+  "payment_received",
 ];
 
 /**
