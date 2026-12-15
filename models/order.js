@@ -410,6 +410,12 @@ const modelSchema = new mongoose.Schema(
       default: null,
       field_name: "Order Shipment Cost",
     },
+    /** COD amount received from courier for this shipment. */
+    order_shipment_cod_received: {
+      type: Number,
+      default: null,
+      field_name: "Order Shipment COD Received",
+    },
     /** Courier delivery period / service window (e.g. overnight, 2-3 days). */
     order_shipment_period: {
       type: String,
