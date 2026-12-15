@@ -522,25 +522,43 @@ function normalizeLineProductRef(line) {
   return { id, name, sku };
 }
 
-function productIsUsableForCompany(product, companyStr) {
+function productIsUsableForCompany(
+  product,
+  companyStr,
+  { allowInactive = false } = {},
+) {
   if (!product) return false;
   if (product.deletedAt) return false;
-  if (String(product.status || "").trim() !== "active") return false;
+  const status = String(product.status || "").trim();
+  if (status !== "active") {
+    // OMS duplicate (and similar) may re-create carts that still reference
+    // inactive SKUs; allow those when explicitly opted in.
+    if (!(allowInactive && status === "inactive")) return false;
+  }
   return companyIdString(product.company_id) === companyStr;
 }
 
-function pickProductMatch(candidates, companyStr) {
+function pickProductMatch(candidates, companyStr, { allowInactive = false } = {}) {
   const inCompany = (candidates || []).filter(
     (p) => companyIdString(p.company_id) === companyStr,
   );
   const usable = inCompany.filter((p) =>
-    productIsUsableForCompany(p, companyStr),
+    productIsUsableForCompany(p, companyStr, { allowInactive }),
   );
   if (usable.length === 1) return { product: usable[0], ambiguous: false };
   if (usable.length > 1) return { product: usable[0], ambiguous: true };
   if (inCompany.length) return { product: inCompany[0], ambiguous: false };
   if (candidates?.length) return { product: candidates[0], ambiguous: false };
   return { product: null, ambiguous: false };
+}
+
+function truthyRequestFlag(body, key) {
+  const value = body?.[key];
+  if (value === true || value === 1) return true;
+  const raw = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  return raw === "true" || raw === "1" || raw === "yes";
 }
 
 function productFailureClientRow(f) {
@@ -625,6 +643,7 @@ async function assertCartProductsBelongToCompany({
   lines,
   companyId,
   session = null,
+  allowInactiveProducts = false,
 } = {}) {
   const companyStr = companyIdString(companyId);
   if (!companyStr || !isStrictObjectId(companyStr)) {
@@ -701,7 +720,9 @@ async function assertCartProductsBelongToCompany({
     let ambiguous = false;
     if (!anyProduct) {
       const key = ref.name || ref.sku || ref.id;
-      const picked = pickProductMatch(byName.get(key) || [], companyStr);
+      const picked = pickProductMatch(byName.get(key) || [], companyStr, {
+        allowInactive: allowInactiveProducts,
+      });
       anyProduct = picked.product;
       ambiguous = picked.ambiguous;
     }
@@ -721,7 +742,11 @@ async function assertCartProductsBelongToCompany({
       continue;
     }
 
-    if (!productIsUsableForCompany(anyProduct, companyStr)) {
+    if (
+      !productIsUsableForCompany(anyProduct, companyStr, {
+        allowInactive: allowInactiveProducts,
+      })
+    ) {
       const result = productNotFoundForCompanyResult(
         isStrictObjectId(ref.id) ? ref.id : String(anyProduct?._id || ""),
         anyProduct,
@@ -1990,6 +2015,7 @@ async function applyOrderOutboundLines({
   mongoSession = null,
   logUrl = "/api/order/order_save",
   allowInsufficientStock = false,
+  allowInactiveProducts = false,
 }) {
   const inventoryLogContext = {
     ...salesWarehouseInventoryLogContext(orderId, orderNo),
@@ -2006,6 +2032,7 @@ async function applyOrderOutboundLines({
     lines,
     companyId: companyIdForDocs,
     session: mongoSession,
+    allowInactiveProducts,
   });
 
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
@@ -3776,10 +3803,16 @@ async function order_save(req, res) {
     });
   }
 
+  const allowInactiveProducts = truthyRequestFlag(
+    req.body,
+    "allow_inactive_products",
+  );
+
   try {
     await assertCartProductsBelongToCompany({
       lines,
       companyId: req.user?.company_id,
+      allowInactiveProducts,
     });
   } catch (preErr) {
     const p = extractClientErrorPayload(preErr);
@@ -3801,6 +3834,8 @@ async function order_save(req, res) {
   delete req.body._id;
   // Unique per company (partial index). Model pre-save assigns next `ORD-####` when absent.
   delete req.body.order_no;
+  // Not persisted on the order document — only used for cart product validation.
+  delete req.body.allow_inactive_products;
   // OMS Add order always sends a store (`integration_id`). Those belong on OMS
   // (`order_type != offline`), not Sales POS. POS checkout does not send a store.
   if (req.body.integration_id) {
@@ -4085,6 +4120,7 @@ async function order_save(req, res) {
       allowInsufficientStock: allowAddToCartWhenStockInsufficient(
         req.user?.company_id,
       ),
+      allowInactiveProducts,
     });
     productStockUpdates.push(...outboundAudit);
     // step 5 end
