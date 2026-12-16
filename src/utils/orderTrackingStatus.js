@@ -76,15 +76,23 @@ function buildOrderStatusFilter(raw) {
   if (!value) return {};
   const key = value.toLowerCase().replace(/[\s-]+/g, "_");
   if (key === "return" || key === "returned" || key === "refunded") {
+    // Courier/store return signals may linger after a later Delivered sync —
+    // never count delivered/completed orders on the Returned tile or report.
     return {
-      $or: [
-        { order_status: /^(?:return|returned|refunded)$/i },
-        { order_website_status: /^(?:returned|refunded)$/i },
-        { tracking_status: returnInTransitStatusPattern() },
+      $and: [
         {
-          tracking_status:
-            /^(?:(?:shipment|shipper)\s*[-:–]\s*)?(?:returned|rto(?:[\s_-]*received)?|return(?:ed)?(?:[\s_-]+to[\s_-]+(?:shipper|origin|sender))?)$/i,
+          $or: [
+            { order_status: /^(?:return|returned|refunded)$/i },
+            { order_website_status: /^(?:returned|refunded)$/i },
+            { tracking_status: returnInTransitStatusPattern() },
+            {
+              tracking_status:
+                /^(?:(?:shipment|shipper)\s*[-:–]\s*)?(?:returned|rto(?:[\s_-]*received)?|return(?:ed)?(?:[\s_-]+to[\s_-]+(?:shipper|origin|sender))?)$/i,
+            },
+          ],
         },
+        { order_status: { $not: /^(?:delivered|completed)$/i } },
+        { exact_courier_status: { $not: /^delivered$/i } },
       ],
     };
   }

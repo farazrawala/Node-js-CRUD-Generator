@@ -69,7 +69,9 @@ describe("order tracking status filter", () => {
 
   it("matches POS return, store refunded, and courier return scans for the Returned tile", () => {
     const filter = buildOrderStatusFilter("return");
-    const [orderStatus, websiteStatus, returnInTransit, otherReturn] = filter.$or;
+    assert.ok(Array.isArray(filter.$and));
+    const [matchAny, notDeliveredPos, notDeliveredCourier] = filter.$and;
+    const [orderStatus, websiteStatus, returnInTransit, otherReturn] = matchAny.$or;
 
     assert.equal(orderStatus.order_status.test("return"), true);
     assert.equal(orderStatus.order_status.test("Returned"), true);
@@ -83,6 +85,11 @@ describe("order tracking status filter", () => {
     assert.equal(otherReturn.tracking_status.test("Returned"), true);
     assert.equal(otherReturn.tracking_status.test("RTO"), true);
     assert.equal(otherReturn.tracking_status.test("Return in Transit"), false);
+    assert.equal(notDeliveredPos.order_status.$not.test("delivered"), true);
+    assert.equal(notDeliveredPos.order_status.$not.test("Delivered"), true);
+    assert.equal(notDeliveredPos.order_status.$not.test("return"), false);
+    assert.equal(notDeliveredCourier.exact_courier_status.$not.test("delivered"), true);
+    assert.equal(notDeliveredCourier.exact_courier_status.$not.test("return"), false);
   });
 
   it("matches Flagship return-in-transit codes without counting them as In Transit", () => {
