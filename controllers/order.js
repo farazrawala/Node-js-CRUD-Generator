@@ -9977,36 +9977,13 @@ async function order_sync_critical_tag(req, res) {
  * GET /api/order/public-stale-tracking-orders
  * No auth. Orders whose last_tracking_sync is at least `hours` old (default 3).
  * Query: hours, company_id, include_never_synced, require_tracking_number,
- * page, limit (1–2000, default 100),
- * process=1 (queue fetch_courier_status for each returned order; emails queue summary)
+ * limit (1–2000, default 100) — picks a random sample of that many matching orders,
+ * process=1 (queue fetch_courier_status for each sampled order; emails queue summary)
  */
-/** Default recipients; each process=1 run emails one address chosen at random. */
-const STALE_TRACKING_QUEUE_EMAIL_LIST = [
-  "johndavid78663@gmail.com",
-];
-
-function staleTrackingQueueEmailRecipients() {
-  const fromEnv = String(
-    process.env.STALE_TRACKING_QUEUE_EMAIL_TO ||
-      process.env.TRACKING_SYNC_SUMMARY_TO ||
-      "",
-  )
-    .split(/[,;\s]+/)
-    .map((v) => v.trim())
-    .filter(Boolean);
-  const list = fromEnv.length ? fromEnv : STALE_TRACKING_QUEUE_EMAIL_LIST;
-  return [...new Set(list.map((v) => v.toLowerCase()))];
-}
-
-function pickRandomStaleTrackingQueueEmail() {
-  const list = staleTrackingQueueEmailRecipients();
-  if (!list.length) return "johndavid78663@gmail.com";
-  return list[Math.floor(Math.random() * list.length)];
-}
+const STALE_TRACKING_QUEUE_EMAIL_TO = "johndavid78663@gmail.com";
 
 async function emailStaleTrackingQueueSummary({
   hours,
-  page,
   limit,
   totalMatching,
   processedCount,
@@ -10015,7 +9992,6 @@ async function emailStaleTrackingQueueSummary({
   failed,
   pendingInQueue,
 }) {
-  const to = pickRandomStaleTrackingQueueEmail();
   try {
     const { sendEmail } = require("../utils/orderUpdateMail");
     const when = new Date().toLocaleString("en-GB", {
@@ -10027,9 +10003,9 @@ async function emailStaleTrackingQueueSummary({
       `Stale tracking queue — ${when}`,
       "",
       `Hours threshold: ${hours}`,
-      `Page / limit: ${page} / ${limit}`,
+      `Random sample limit: ${limit}`,
       `Stale orders matching filter: ${totalMatching}`,
-      `Orders considered this run: ${processedCount}`,
+      `Random orders picked this run: ${processedCount}`,
       "",
       `Added to queue (new): ${created}`,
       `Already in queue (skipped): ${skipped}`,
@@ -10038,16 +10014,14 @@ async function emailStaleTrackingQueueSummary({
       "",
       "This email is sent when process=1 is used on /order/public-stale-tracking-orders.",
     ];
-    const result = await sendEmail({
-      to,
+    return await sendEmail({
+      to: STALE_TRACKING_QUEUE_EMAIL_TO,
       subject: `Tracking queue: +${created} added, ${pendingInQueue} pending`,
       text: lines.join("\n"),
     });
-    return { ...result, to, recipients_pool: staleTrackingQueueEmailRecipients().length };
   } catch (err) {
     return {
       sent: false,
-      to,
       reason: "send_failed",
       error: err?.message || "Failed to send queue summary email",
     };
@@ -10065,7 +10039,6 @@ async function getPublicStaleTrackingOrders(req, res) {
       });
     }
 
-    const page = Math.max(1, Number(req.query?.page) || 1);
     const limitRaw =
       req.query?.limit ?? req.query?.page_size ?? req.query?.pageSize ?? 100;
     const limitParsed = Number(limitRaw);
@@ -10076,7 +10049,6 @@ async function getPublicStaleTrackingOrders(req, res) {
       });
     }
     const limit = Math.min(2000, Math.max(1, Math.floor(limitParsed)));
-    const skip = (page - 1) * limit;
     const before = new Date(Date.now() - hours * 60 * 60 * 1000);
     const includeNeverSynced = ["1", "true", "yes"].includes(
       String(req.query?.include_never_synced || "").trim().toLowerCase(),
@@ -10109,16 +10081,28 @@ async function getPublicStaleTrackingOrders(req, res) {
     const companyId = coalesceObjectId(req.query?.company_id);
     if (companyId) filter.company_id = companyId;
 
+    const selectFields = {
+      _id: 1,
+      order_no: 1,
+      company_id: 1,
+      courier_tracking_number: 1,
+      tracking_number: 1,
+      exact_courier_status: 1,
+      tracking_status: 1,
+      order_status: 1,
+      last_tracking_sync: 1,
+      last_tracking_activity_sync: 1,
+      last_courier_activity: 1,
+    };
+
+    // Random `limit` orders from the full matching set (e.g. 100 stale → pick 5).
     const [total, rows] = await Promise.all([
       Order.countDocuments(filter),
-      Order.find(filter)
-        .sort({ last_tracking_sync: 1, _id: 1 })
-        .skip(skip)
-        .limit(limit)
-        .select(
-          "_id order_no company_id courier_tracking_number tracking_number exact_courier_status tracking_status order_status last_tracking_sync last_tracking_activity_sync last_courier_activity",
-        )
-        .lean(),
+      Order.aggregate([
+        { $match: filter },
+        { $sample: { size: limit } },
+        { $project: selectFields },
+      ]),
     ]);
 
     let processResult = null;
@@ -10207,7 +10191,6 @@ async function getPublicStaleTrackingOrders(req, res) {
 
       const emailResult = await emailStaleTrackingQueueSummary({
         hours,
-        page,
         limit,
         totalMatching: total,
         processedCount: rows.length,
@@ -10220,6 +10203,7 @@ async function getPublicStaleTrackingOrders(req, res) {
       processResult = {
         queued: true,
         action: "fetch_courier_status",
+        selection: "random",
         created: created.length,
         skipped: skipped.length,
         failed: failed.length,
@@ -10233,11 +10217,12 @@ async function getPublicStaleTrackingOrders(req, res) {
       processResult = {
         queued: false,
         action: "fetch_courier_status",
+        selection: "random",
         created: 0,
         skipped: 0,
         failed: 0,
         pending_in_queue: 0,
-        message: "No stale orders on this page to queue.",
+        message: "No stale orders matched to queue.",
       };
     }
 
@@ -10245,11 +10230,10 @@ async function getPublicStaleTrackingOrders(req, res) {
       success: true,
       hours,
       cutoff: before.toISOString(),
-      page,
+      selection: "random",
       limit,
       total,
       count: rows.length,
-      total_pages: Math.max(1, Math.ceil(total / limit)),
       process: processResult,
       data: rows,
     });
