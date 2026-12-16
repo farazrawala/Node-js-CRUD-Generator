@@ -404,29 +404,46 @@ const modelSchema = new mongoose.Schema(
       ref: "courier",
       field_name: "Courier",
     },
-    /** Courier billed shipping cost for this order. */
-    order_shipment_cost: {
-      type: Number,
-      default: null,
-      field_name: "Order Shipment Cost",
-    },
-    /** COD amount received from courier for this shipment. */
-    order_shipment_cod_received: {
-      type: Number,
-      default: null,
-      field_name: "Order Shipment COD Received",
-    },
-    /** Courier delivery period / service window (e.g. overnight, 2-3 days). */
-    order_shipment_period: {
-      type: String,
-      default: null,
-      field_name: "Order Shipment Period",
-    },
-    /** Weight the courier charged for this shipment. */
-    order_shipment_weight_charged: {
-      type: Number,
-      default: null,
-      field_name: "Order Shipment Weight Charged",
+    // /** Courier billed shipping cost for this order. */
+    // order_shipment_cost: {
+    //   type: Number,
+    //   default: null,
+    //   field_name: "Order Shipment Cost",
+    // },
+    // /** COD amount received from courier for this shipment. */
+    // order_shipment_cod_received: {
+    //   type: Number,
+    //   default: null,
+    //   field_name: "Order Shipment COD Received",
+    // },
+    // /** Courier delivery period / service window (e.g. overnight, 2-3 days). */
+    // order_shipment_period: {
+    //   type: String,
+    //   default: null,
+    //   field_name: "Order Shipment Period",
+    // },
+    // /** Weight the courier charged for this shipment. */
+    // order_shipment_weight_charged: {
+    //   type: Number,
+    //   default: null,
+    //   field_name: "Order Shipment Weight Charged",
+    // },
+    /**
+     * Every courier settlement posted for this order.
+     * Each posting is one entry; amounts are no longer stored as single fields.
+     */
+    order_shipment_records: {
+      type: [
+        {
+          order_shipment_cost: { type: Number, default: null },
+          order_shipment_cod_received: { type: Number, default: null },
+          order_shipment_period: { type: String, default: null },
+          order_shipment_weight_charged: { type: Number, default: null },
+          received_at: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+      field_name: "Order Shipment Records",
     },
     address: {
       type: String,

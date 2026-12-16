@@ -9321,7 +9321,7 @@ async function order_mark_return_received(req, res) {
  *   order_shipment_period?,
  *   order_shipment_weight_charged?
  * }
- * Saves those order fields by CN and adds tag `payment_received`.
+ * Appends one order_shipment_records entry by CN and adds tag `payment_received`.
  */
 async function order_shipment_payment_by_tracking(req, res) {
   const tracking = String(
@@ -9452,19 +9452,18 @@ async function order_shipment_payment_by_tracking(req, res) {
   }
 
   const actorUserId = coalesceObjectId(req.user?._id);
-  const $set = {
+  const shipmentRecord = {
     order_shipment_cost: orderShipmentCost,
+    order_shipment_cod_received: orderShipmentCodReceived,
+    order_shipment_period: orderShipmentPeriod,
+    order_shipment_weight_charged: orderShipmentWeightCharged,
+    received_at: new Date(),
   };
-  // Always persist when provided (including 0). Native update below so a
-  // stale mongoose schema cannot strip order_shipment_cod_received.
-  if (orderShipmentCodReceived != null) {
-    $set.order_shipment_cod_received = orderShipmentCodReceived;
-  }
-  if (orderShipmentPeriod != null) $set.order_shipment_period = orderShipmentPeriod;
-  if (orderShipmentWeightCharged != null) {
-    $set.order_shipment_weight_charged = orderShipmentWeightCharged;
-  }
-  if (actorUserId) $set.updated_by = actorUserId;
+  const update = {
+    $push: { order_shipment_records: shipmentRecord },
+    $addToSet: { tags: "payment_received" },
+  };
+  if (actorUserId) update.$set = { updated_by: actorUserId };
 
   const orderObjectId =
     order._id instanceof mongoose.Types.ObjectId
@@ -9489,10 +9488,7 @@ async function order_shipment_payment_by_tracking(req, res) {
   for (const filter of filterCandidates) {
     const nativeResult = await Order.collection.findOneAndUpdate(
       filter,
-      {
-        $set,
-        $addToSet: { tags: "payment_received" },
-      },
+      update,
       { returnDocument: "after" },
     );
     const doc =
@@ -9523,10 +9519,8 @@ async function order_shipment_payment_by_tracking(req, res) {
         _id: updatedOrder._id,
         order_no: updatedOrder.order_no,
         courier_tracking_number: updatedOrder.courier_tracking_number,
-        order_shipment_cost: updatedOrder.order_shipment_cost,
-        order_shipment_cod_received: updatedOrder.order_shipment_cod_received,
-        order_shipment_period: updatedOrder.order_shipment_period,
-        order_shipment_weight_charged: updatedOrder.order_shipment_weight_charged,
+        order_shipment_record: shipmentRecord,
+        order_shipment_records: updatedOrder.order_shipment_records || [],
         tags: updatedOrder.tags || [],
       },
     },
@@ -9714,7 +9708,7 @@ async function order_import_courier_shipment_fields(req, res) {
   const ops = [];
   const updated = [];
   const notFound = [];
-  const seenOrderIds = new Set();
+  const recordsByOrder = new Map();
 
   for (const row of normalized) {
     const order = byTracking.get(row.trackingKey);
@@ -9723,32 +9717,16 @@ async function order_import_courier_shipment_fields(req, res) {
       continue;
     }
     const orderId = String(order._id);
-    if (seenOrderIds.has(orderId)) continue;
-    seenOrderIds.add(orderId);
-
-    const $set = {
+    const record = {
       order_shipment_cost: row.order_shipment_cost,
+      order_shipment_cod_received: row.order_shipment_cod_received,
+      order_shipment_period: row.order_shipment_period,
+      order_shipment_weight_charged: row.order_shipment_weight_charged,
+      received_at: new Date(),
     };
-    if (row.order_shipment_cod_received != null) {
-      $set.order_shipment_cod_received = row.order_shipment_cod_received;
-    }
-    if (row.order_shipment_period != null) {
-      $set.order_shipment_period = row.order_shipment_period;
-    }
-    if (row.order_shipment_weight_charged != null) {
-      $set.order_shipment_weight_charged = row.order_shipment_weight_charged;
-    }
-    if (actorUserId) $set.updated_by = actorUserId;
-
-    ops.push({
-      updateOne: {
-        filter: { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
-        update: {
-          $set,
-          $addToSet: { tags: "payment_received" },
-        },
-      },
-    });
+    const bucket = recordsByOrder.get(orderId) || { order, records: [] };
+    bucket.records.push(record);
+    recordsByOrder.set(orderId, bucket);
     updated.push({
       order_id: order._id,
       order_no: order.order_no || null,
@@ -9758,6 +9736,34 @@ async function order_import_courier_shipment_fields(req, res) {
       order_shipment_period: row.order_shipment_period,
       order_shipment_weight_charged: row.order_shipment_weight_charged,
       tag: "payment_received",
+    });
+  }
+
+  for (const { order, records } of recordsByOrder.values()) {
+    const latest = records[records.length - 1];
+    const $set = {
+      order_shipment_cost: latest.order_shipment_cost,
+    };
+    if (latest.order_shipment_cod_received != null) {
+      $set.order_shipment_cod_received = latest.order_shipment_cod_received;
+    }
+    if (latest.order_shipment_period != null) {
+      $set.order_shipment_period = latest.order_shipment_period;
+    }
+    if (latest.order_shipment_weight_charged != null) {
+      $set.order_shipment_weight_charged = latest.order_shipment_weight_charged;
+    }
+    if (actorUserId) $set.updated_by = actorUserId;
+
+    ops.push({
+      updateOne: {
+        filter: { _id: order._id, company_id: companyId, status: "active", deletedAt: null },
+        update: {
+          $set,
+          $push: { order_shipment_records: { $each: records } },
+          $addToSet: { tags: "payment_received" },
+        },
+      },
     });
   }
 
