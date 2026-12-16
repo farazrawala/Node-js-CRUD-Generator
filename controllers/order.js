@@ -9313,6 +9313,44 @@ async function order_mark_return_received(req, res) {
 }
 
 /**
+ * Skip when this amount (COD received) is already inserted, or when this
+ * order_shipment_period is already inserted on the order.
+ */
+function shipmentRecordIsDuplicate(existingRecords, candidate) {
+  const amount =
+    candidate?.order_shipment_cod_received == null ||
+    candidate.order_shipment_cod_received === ""
+      ? null
+      : Number(candidate.order_shipment_cod_received);
+  const periodRaw = candidate?.order_shipment_period;
+  const period =
+    periodRaw == null || String(periodRaw).trim() === ""
+      ? null
+      : String(periodRaw).trim().toLowerCase();
+
+  return (Array.isArray(existingRecords) ? existingRecords : []).some((rec) => {
+    if (!rec || typeof rec !== "object") return false;
+
+    const amountAlreadyInserted =
+      amount != null &&
+      Number.isFinite(amount) &&
+      rec.order_shipment_cod_received != null &&
+      Number.isFinite(Number(rec.order_shipment_cod_received)) &&
+      Number(rec.order_shipment_cod_received) === amount;
+
+    const recPeriod =
+      rec.order_shipment_period == null ||
+      String(rec.order_shipment_period).trim() === ""
+        ? null
+        : String(rec.order_shipment_period).trim().toLowerCase();
+    const periodAlreadyInserted =
+      period != null && recPeriod != null && period === recPeriod;
+
+    return amountAlreadyInserted || periodAlreadyInserted;
+  });
+}
+
+/**
  * POST /api/order/shipment-payment-by-tracking
  * Body: {
  *   tracking_no,
@@ -9322,6 +9360,7 @@ async function order_mark_return_received(req, res) {
  *   order_shipment_weight_charged?
  * }
  * Appends one order_shipment_records entry by CN and adds tag `payment_received`.
+ * Skips when this amount or order_shipment_period is already inserted.
  */
 async function order_shipment_payment_by_tracking(req, res) {
   const tracking = String(
@@ -9417,13 +9456,18 @@ async function order_shipment_payment_by_tracking(req, res) {
     ...new Set([tracking, tracking.toLowerCase(), tracking.toUpperCase()]),
   ];
 
+  const orderSelect =
+    "_id order_no courier_tracking_number tracking_number order_shipment_records tags";
+
   let order = await Order.findOne({
     ...base,
     $or: [
       { courier_tracking_number: { $in: trackingCandidates } },
       { tracking_number: { $in: trackingCandidates } },
     ],
-  }).lean();
+  })
+    .select(orderSelect)
+    .lean();
 
   if (!order) {
     const Shipment = getCourierShipmentModel();
@@ -9436,7 +9480,9 @@ async function order_shipment_payment_by_tracking(req, res) {
         .sort({ createdAt: -1, created_at: -1 })
         .lean();
       if (shipment?.order_id) {
-        order = await Order.findOne({ ...base, _id: shipment.order_id }).lean();
+        order = await Order.findOne({ ...base, _id: shipment.order_id })
+          .select(orderSelect)
+          .lean();
       }
     }
   }
@@ -9459,6 +9505,27 @@ async function order_shipment_payment_by_tracking(req, res) {
     order_shipment_weight_charged: orderShipmentWeightCharged,
     received_at: new Date(),
   };
+
+  if (shipmentRecordIsDuplicate(order.order_shipment_records, shipmentRecord)) {
+    return res.status(200).json({
+      success: true,
+      status: 200,
+      skipped: true,
+      message:
+        "Shipment payment skipped: amount or order_shipment_period already inserted",
+      data: {
+        order: {
+          _id: order._id,
+          order_no: order.order_no,
+          courier_tracking_number: order.courier_tracking_number,
+          order_shipment_record: null,
+          order_shipment_records: order.order_shipment_records || [],
+          tags: order.tags || [],
+        },
+      },
+    });
+  }
+
   const update = {
     $push: { order_shipment_records: shipmentRecord },
     $addToSet: { tags: "payment_received" },
@@ -9532,6 +9599,7 @@ async function order_shipment_payment_by_tracking(req, res) {
  * Body: { rows: [{ tracking_number, order_shipment_cost, order_shipment_cod_received?, order_shipment_period?, order_shipment_weight_charged? }] }
  * Matches orders by courier tracking / CN, writes shipment settlement fields,
  * and adds tag `payment_received`.
+ * Skips rows when this amount or order_shipment_period is already inserted.
  */
 async function order_import_courier_shipment_fields(req, res) {
   const companyId = coalesceObjectId(req.user?.company_id);
@@ -9636,6 +9704,9 @@ async function order_import_courier_shipment_fields(req, res) {
     deletedAt: null,
   };
 
+  const orderImportSelect =
+    "_id order_no courier_tracking_number tracking_number order_shipment_records";
+
   const orders = await Order.find({
     ...base,
     $or: [
@@ -9643,9 +9714,7 @@ async function order_import_courier_shipment_fields(req, res) {
       { tracking_number: { $in: trackingCandidates } },
     ],
   })
-    .select(
-      "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_cod_received order_shipment_period order_shipment_weight_charged",
-    )
+    .select(orderImportSelect)
     .lean();
 
   const byTracking = new Map();
@@ -9686,9 +9755,7 @@ async function order_import_courier_shipment_fields(req, res) {
           ...base,
           _id: { $in: orderIds },
         })
-          .select(
-            "_id order_no courier_tracking_number tracking_number order_shipment_cost order_shipment_cod_received order_shipment_period order_shipment_weight_charged",
-          )
+          .select(orderImportSelect)
           .lean();
         const orderById = new Map(
           linkedOrders.map((order) => [String(order._id), order]),
@@ -9707,8 +9774,11 @@ async function order_import_courier_shipment_fields(req, res) {
   const actorUserId = coalesceObjectId(req.user?._id);
   const ops = [];
   const updated = [];
+  const skipped = [];
   const notFound = [];
   const recordsByOrder = new Map();
+  /** Existing + newly accepted records per order (for in-batch dup checks). */
+  const knownRecordsByOrder = new Map();
 
   for (const row of normalized) {
     const order = byTracking.get(row.trackingKey);
@@ -9717,6 +9787,14 @@ async function order_import_courier_shipment_fields(req, res) {
       continue;
     }
     const orderId = String(order._id);
+    if (!knownRecordsByOrder.has(orderId)) {
+      knownRecordsByOrder.set(
+        orderId,
+        Array.isArray(order.order_shipment_records)
+          ? [...order.order_shipment_records]
+          : [],
+      );
+    }
     const record = {
       order_shipment_cost: row.order_shipment_cost,
       order_shipment_cod_received: row.order_shipment_cod_received,
@@ -9724,6 +9802,20 @@ async function order_import_courier_shipment_fields(req, res) {
       order_shipment_weight_charged: row.order_shipment_weight_charged,
       received_at: new Date(),
     };
+    const known = knownRecordsByOrder.get(orderId);
+    if (shipmentRecordIsDuplicate(known, record)) {
+      skipped.push({
+        order_id: order._id,
+        order_no: order.order_no || null,
+        tracking_number: row.tracking,
+        order_shipment_cost: row.order_shipment_cost,
+        order_shipment_cod_received: row.order_shipment_cod_received,
+        order_shipment_period: row.order_shipment_period,
+        reason: "duplicate_amount_or_period",
+      });
+      continue;
+    }
+    known.push(record);
     const bucket = recordsByOrder.get(orderId) || { order, records: [] };
     bucket.records.push(record);
     recordsByOrder.set(orderId, bucket);
@@ -9740,6 +9832,7 @@ async function order_import_courier_shipment_fields(req, res) {
   }
 
   for (const { order, records } of recordsByOrder.values()) {
+    if (!records.length) continue;
     const latest = records[records.length - 1];
     const $set = {
       order_shipment_cost: latest.order_shipment_cost,
@@ -9778,6 +9871,8 @@ async function order_import_courier_shipment_fields(req, res) {
     data: {
       matched: updated.length,
       updated,
+      skipped,
+      skipped_count: skipped.length,
       not_found: [...new Set(notFound)],
       invalid,
       total_rows: rawRows.length,
