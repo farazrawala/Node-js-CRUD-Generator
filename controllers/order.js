@@ -9980,7 +9980,29 @@ async function order_sync_critical_tag(req, res) {
  * page, limit (1–2000, default 100),
  * process=1 (queue fetch_courier_status for each returned order; emails queue summary)
  */
-const STALE_TRACKING_QUEUE_EMAIL_TO = "johndavid78663@gmail.com";
+/** Default recipients; each process=1 run emails one address chosen at random. */
+const STALE_TRACKING_QUEUE_EMAIL_LIST = [
+  "johndavid78663@gmail.com",
+];
+
+function staleTrackingQueueEmailRecipients() {
+  const fromEnv = String(
+    process.env.STALE_TRACKING_QUEUE_EMAIL_TO ||
+      process.env.TRACKING_SYNC_SUMMARY_TO ||
+      "",
+  )
+    .split(/[,;\s]+/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+  const list = fromEnv.length ? fromEnv : STALE_TRACKING_QUEUE_EMAIL_LIST;
+  return [...new Set(list.map((v) => v.toLowerCase()))];
+}
+
+function pickRandomStaleTrackingQueueEmail() {
+  const list = staleTrackingQueueEmailRecipients();
+  if (!list.length) return "johndavid78663@gmail.com";
+  return list[Math.floor(Math.random() * list.length)];
+}
 
 async function emailStaleTrackingQueueSummary({
   hours,
@@ -9993,6 +10015,7 @@ async function emailStaleTrackingQueueSummary({
   failed,
   pendingInQueue,
 }) {
+  const to = pickRandomStaleTrackingQueueEmail();
   try {
     const { sendEmail } = require("../utils/orderUpdateMail");
     const when = new Date().toLocaleString("en-GB", {
@@ -10015,14 +10038,16 @@ async function emailStaleTrackingQueueSummary({
       "",
       "This email is sent when process=1 is used on /order/public-stale-tracking-orders.",
     ];
-    return await sendEmail({
-      to: STALE_TRACKING_QUEUE_EMAIL_TO,
+    const result = await sendEmail({
+      to,
       subject: `Tracking queue: +${created} added, ${pendingInQueue} pending`,
       text: lines.join("\n"),
     });
+    return { ...result, to, recipients_pool: staleTrackingQueueEmailRecipients().length };
   } catch (err) {
     return {
       sent: false,
+      to,
       reason: "send_failed",
       error: err?.message || "Failed to send queue summary email",
     };
