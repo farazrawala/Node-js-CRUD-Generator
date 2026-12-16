@@ -10016,7 +10016,7 @@ async function emailStaleTrackingQueueSummary({
     ];
     return await sendEmail({
       to: STALE_TRACKING_QUEUE_EMAIL_TO,
-      subject: `Tracking queue: +${created} added, ${pendingInQueue} pending`,
+      subject: `Tracking queue: +${created} added, ${pendingInQueue} pending, ${totalMatching} left`,
       text: lines.join("\n"),
     });
   } catch (err) {
