@@ -9977,8 +9977,58 @@ async function order_sync_critical_tag(req, res) {
  * GET /api/order/public-stale-tracking-orders
  * No auth. Orders whose last_tracking_sync is at least `hours` old (default 3).
  * Query: hours, company_id, include_never_synced, require_tracking_number,
- * page, limit, process=1 (queue fetch_courier_status for each returned order)
+ * page, limit (1–2000, default 100),
+ * process=1 (queue fetch_courier_status for each returned order; emails queue summary)
  */
+const STALE_TRACKING_QUEUE_EMAIL_TO = "johndavid78663@gmail.com";
+
+async function emailStaleTrackingQueueSummary({
+  hours,
+  page,
+  limit,
+  totalMatching,
+  processedCount,
+  created,
+  skipped,
+  failed,
+  pendingInQueue,
+}) {
+  try {
+    const { sendEmail } = require("../utils/orderUpdateMail");
+    const when = new Date().toLocaleString("en-GB", {
+      timeZone: "Asia/Karachi",
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    const lines = [
+      `Stale tracking queue — ${when}`,
+      "",
+      `Hours threshold: ${hours}`,
+      `Page / limit: ${page} / ${limit}`,
+      `Stale orders matching filter: ${totalMatching}`,
+      `Orders considered this run: ${processedCount}`,
+      "",
+      `Added to queue (new): ${created}`,
+      `Already in queue (skipped): ${skipped}`,
+      `Failed to queue: ${failed}`,
+      `Pending fetch_courier_status jobs now: ${pendingInQueue}`,
+      "",
+      "This email is sent when process=1 is used on /order/public-stale-tracking-orders.",
+    ];
+    return await sendEmail({
+      to: STALE_TRACKING_QUEUE_EMAIL_TO,
+      subject: `Tracking queue: +${created} added, ${pendingInQueue} pending`,
+      text: lines.join("\n"),
+    });
+  } catch (err) {
+    return {
+      sent: false,
+      reason: "send_failed",
+      error: err?.message || "Failed to send queue summary email",
+    };
+  }
+}
+
 async function getPublicStaleTrackingOrders(req, res) {
   try {
     const hoursRaw = req.query?.hours ?? req.query?.last_tracking_sync_older_than_hours ?? 3;
@@ -9991,7 +10041,16 @@ async function getPublicStaleTrackingOrders(req, res) {
     }
 
     const page = Math.max(1, Number(req.query?.page) || 1);
-    const limit = Math.min(500, Math.max(1, Number(req.query?.limit) || 100));
+    const limitRaw =
+      req.query?.limit ?? req.query?.page_size ?? req.query?.pageSize ?? 100;
+    const limitParsed = Number(limitRaw);
+    if (!Number.isFinite(limitParsed) || limitParsed < 1) {
+      return res.status(400).json({
+        success: false,
+        message: "limit must be a number between 1 and 2000.",
+      });
+    }
+    const limit = Math.min(2000, Math.max(1, Math.floor(limitParsed)));
     const skip = (page - 1) * limit;
     const before = new Date(Date.now() - hours * 60 * 60 * 1000);
     const includeNeverSynced = ["1", "true", "yes"].includes(
@@ -10107,15 +10166,53 @@ async function getPublicStaleTrackingOrders(req, res) {
         }
       }
 
+      let pendingInQueue = 0;
+      try {
+        const pendingFilter = {
+          action: "fetch_courier_status",
+          progress: { $in: ["not_started", "started"] },
+          deletedAt: null,
+          status: "active",
+        };
+        if (companyId) pendingFilter.company_id = companyId;
+        pendingInQueue = await ProcessModel.countDocuments(pendingFilter);
+      } catch {
+        pendingInQueue = created.length + skipped.length;
+      }
+
+      const emailResult = await emailStaleTrackingQueueSummary({
+        hours,
+        page,
+        limit,
+        totalMatching: total,
+        processedCount: rows.length,
+        created: created.length,
+        skipped: skipped.length,
+        failed: failed.length,
+        pendingInQueue,
+      });
+
       processResult = {
         queued: true,
         action: "fetch_courier_status",
         created: created.length,
         skipped: skipped.length,
         failed: failed.length,
+        pending_in_queue: pendingInQueue,
+        email: emailResult,
         created_rows: created,
         skipped_rows: skipped,
         failed_rows: failed,
+      };
+    } else if (queueProcesses && !rows.length) {
+      processResult = {
+        queued: false,
+        action: "fetch_courier_status",
+        created: 0,
+        skipped: 0,
+        failed: 0,
+        pending_in_queue: 0,
+        message: "No stale orders on this page to queue.",
       };
     }
 
@@ -10127,6 +10224,7 @@ async function getPublicStaleTrackingOrders(req, res) {
       limit,
       total,
       count: rows.length,
+      total_pages: Math.max(1, Math.ceil(total / limit)),
       process: processResult,
       data: rows,
     });
