@@ -9991,6 +9991,9 @@ async function emailStaleTrackingQueueSummary({
   skipped,
   failed,
   pendingInQueue,
+  createdOrderNos = [],
+  skippedOrderNos = [],
+  failedOrderNos = [],
 }) {
   try {
     const { sendEmail } = require("../utils/orderUpdateMail");
@@ -9999,6 +10002,8 @@ async function emailStaleTrackingQueueSummary({
       dateStyle: "medium",
       timeStyle: "short",
     });
+    const formatOrderNos = (list) =>
+      list.length ? list.join(", ") : "(none)";
     const lines = [
       `Stale tracking queue — ${when}`,
       "",
@@ -10011,6 +10016,10 @@ async function emailStaleTrackingQueueSummary({
       `Already in queue (skipped): ${skipped}`,
       `Failed to queue: ${failed}`,
       `Pending fetch_courier_status jobs now: ${pendingInQueue}`,
+      "",
+      `Order nos added to queue: ${formatOrderNos(createdOrderNos)}`,
+      `Order nos already in queue (skipped): ${formatOrderNos(skippedOrderNos)}`,
+      `Order nos failed to queue: ${formatOrderNos(failedOrderNos)}`,
       "",
       "This email is sent when process=1 is used on /order/public-stale-tracking-orders.",
     ];
@@ -10115,10 +10124,12 @@ async function getPublicStaleTrackingOrders(req, res) {
 
       for (const order of rows) {
         const orderId = order._id;
+        const orderNo = order.order_no || String(orderId || "");
         const rowCompanyId = coalesceObjectId(order.company_id);
         if (!orderId || !rowCompanyId) {
           failed.push({
             order_id: orderId || null,
+            order_no: orderNo || null,
             error: "order_id and company_id are required",
           });
           continue;
@@ -10137,6 +10148,7 @@ async function getPublicStaleTrackingOrders(req, res) {
           if (pending) {
             skipped.push({
               order_id: orderId,
+              order_no: orderNo,
               process_id: pending._id,
               reason: "already_queued",
             });
@@ -10158,18 +10170,20 @@ async function getPublicStaleTrackingOrders(req, res) {
             count: 0,
             hits: 0,
             remarks: cn
-              ? `Stale tracking queue for ${order.order_no || orderId} (${cn})`
-              : `Stale tracking queue for ${order.order_no || orderId}`,
+              ? `Stale tracking queue for ${orderNo} (${cn})`
+              : `Stale tracking queue for ${orderNo}`,
           });
           const queueResult = await enqueueProcess(doc);
           created.push({
             order_id: orderId,
+            order_no: orderNo,
             process_id: doc._id,
             queued: Boolean(queueResult?.queued),
           });
         } catch (err) {
           failed.push({
             order_id: orderId,
+            order_no: orderNo,
             error: err?.message || "Failed to queue process",
           });
         }
@@ -10198,6 +10212,9 @@ async function getPublicStaleTrackingOrders(req, res) {
         skipped: skipped.length,
         failed: failed.length,
         pendingInQueue,
+        createdOrderNos: created.map((r) => r.order_no).filter(Boolean),
+        skippedOrderNos: skipped.map((r) => r.order_no).filter(Boolean),
+        failedOrderNos: failed.map((r) => r.order_no).filter(Boolean),
       });
 
       processResult = {
