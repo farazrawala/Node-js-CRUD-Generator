@@ -1282,7 +1282,7 @@ const SHOPIFY_PAYMENT_ACCOUNT_SPECS = Object.freeze([
   },
   {
     name: "Bank Transfer",
-    account_type: "account_receivable",
+    account_type: "current_asset",
     companyField: "default_bank_transfer",
   },
   {
@@ -1344,6 +1344,9 @@ async function getShopifyPaymentAccountsStatus(req, res) {
       const assignedId = coalesceObjectId(company[spec.companyField]);
       const missingAccount = !existing?._id;
       const missingAssignment = !assignedId;
+      const wrongType =
+        Boolean(existing?._id) &&
+        String(existing.account_type || "") !== String(spec.account_type);
       accounts.push({
         name: spec.name,
         account_type: spec.account_type,
@@ -1352,7 +1355,8 @@ async function getShopifyPaymentAccountsStatus(req, res) {
         assigned_id: assignedId || null,
         missing_account: missingAccount,
         missing_assignment: missingAssignment,
-        needs_setup: missingAccount || missingAssignment,
+        wrong_type: wrongType,
+        needs_setup: missingAccount || missingAssignment || wrongType,
       });
     }
 
@@ -1401,12 +1405,12 @@ async function ensureShopifyPaymentAccounts(req, res) {
 
     const created = [];
     const reused = [];
+    const updated = [];
     const assigned = [];
     const companyPatch = {};
 
     for (const spec of SHOPIFY_PAYMENT_ACCOUNT_SPECS) {
       let account = await findActiveCompanyAccountByName(companyId, spec.name);
-      let wasCreated = false;
 
       if (!account?._id) {
         const createReq = {
@@ -1429,11 +1433,30 @@ async function ensureShopifyPaymentAccounts(req, res) {
           });
         }
         account = createResult.data;
-        wasCreated = true;
         created.push({
           name: spec.name,
           account_id: account._id,
           company_field: spec.companyField,
+        });
+      } else if (
+        String(account.account_type || "") !== String(spec.account_type)
+      ) {
+        const uid = coalesceObjectId(req.user?._id);
+        account = await AccountModel.findOneAndUpdate(
+          { _id: account._id, company_id: companyId, deletedAt: null },
+          {
+            $set: {
+              account_type: spec.account_type,
+              ...(uid ? { updated_by: uid } : {}),
+            },
+          },
+          { new: true },
+        ).lean();
+        updated.push({
+          name: spec.name,
+          account_id: account._id,
+          company_field: spec.companyField,
+          account_type: spec.account_type,
         });
       } else {
         reused.push({
@@ -1465,11 +1488,12 @@ async function ensureShopifyPaymentAccounts(req, res) {
     return res.status(200).json({
       success: true,
       message:
-        created.length || assigned.length
+        created.length || assigned.length || updated.length
           ? "Shopify payment accounts are ready."
           : "Shopify payment accounts were already set up.",
       created,
       reused,
+      updated,
       assigned,
       defaults: {
         default_cod_account_id: coalesceObjectId(

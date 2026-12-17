@@ -946,7 +946,7 @@ async function runUserCompanySignupBody(req, session, tracker) {
     { name: "Adjustment", account_type: "equity" },
     { name: "Withdraw", account_type: "other_expense" },
     { name: "Cash on delivery", account_type: "account_receivable" },
-    { name: "Bank Transfer", account_type: "account_receivable" },
+    { name: "Bank Transfer", account_type: "current_asset" },
     { name: "Paid Online", account_type: "current_asset" },
   ];
 
