@@ -10066,11 +10066,17 @@ async function getPublicStaleTrackingOrders(req, res) {
       String(req.query?.process || "").trim().toLowerCase(),
     );
 
+    // Keep syncing until BOTH POS and courier say delivered.
+    // Only then exclude from the stale tracking queue.
     const filter = {
       status: "active",
       deletedAt: null,
-      order_status: { $ne: "delivered" },
-      exact_courier_status: { $not: /^delivered$/i },
+      $nor: [
+        {
+          order_status: "delivered",
+          exact_courier_status: { $regex: /^delivered$/i },
+        },
+      ],
       ...(includeNeverSynced
         ? {
             $or: [
