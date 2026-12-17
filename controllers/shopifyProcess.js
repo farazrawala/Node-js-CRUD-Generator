@@ -83,7 +83,7 @@ const {
   formatSyncStockFieldRemark,
   applyFetchOrderOutboundInventory,
   updatePosOrderFromRemote,
-  resolveCompanyDefaultCashAccountId,
+  resolveShopifyPosPaymentAccountId,
   resolveRemoteOrderIdFromPosOrder,
   finishPullOrderBatch,
   failPullOrderBatch,
@@ -4355,9 +4355,10 @@ async function importShopifyOrderToPos(remoteOrder, orderCtx) {
   if (incompleteAddress) {
     orderPayload.tags = ["incomplete_address"];
   }
-  const cashAccountId = await resolveCompanyDefaultCashAccountId(companyId);
-  if (cashAccountId) {
-    orderPayload.payment_method_accounts_id = cashAccountId;
+  const { accountId: paymentAccountId } =
+    await resolveShopifyPosPaymentAccountId(companyId, remoteOrder);
+  if (paymentAccountId) {
+    orderPayload.payment_method_accounts_id = paymentAccountId;
   }
   if (customerId) {
     orderPayload.customer_id = customerId;

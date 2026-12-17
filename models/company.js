@@ -11,6 +11,9 @@ const COMPANY_DEFAULT_ACCOUNT_REF_FIELDS = [
   "default_account_payable_account",
   "default_shipping_account",
   "default_equity_account_id",
+  "default_cod_account_id",
+  "default_bank_transfer",
+  "default_paid_online",
 ];
 
 /** Account.company_id must match this row’s `_id` and/or parent `company_id` (branch vs root). */
@@ -288,6 +291,21 @@ const modelSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "account",
       field_name: "Default Equity Account",
+    },
+    default_cod_account_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "account",
+      field_name: "Default COD Account",
+    },
+    default_bank_transfer: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "account",
+      field_name: "Default Bank Transfer Account",
+    },
+    default_paid_online: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "account",
+      field_name: "Default Paid Online Account",
     },
     default_other_expense_account: {
       type: mongoose.Schema.Types.ObjectId,

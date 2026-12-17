@@ -370,6 +370,8 @@ const {
   getBalanceSheetDifference,
   getProfitVsGlGapBreakdown,
   getCompanyDefaultDiscountSums,
+  getShopifyPaymentAccountsStatus,
+  ensureShopifyPaymentAccounts,
 } = require("../controllers/account");
 const {
   getIncomeStatement,
@@ -1058,6 +1060,14 @@ router.get("/account/balance-sheet", getBalanceSheet);
 router.get("/account/balance-sheet-difference", getBalanceSheetDifference);
 router.get("/account/profit-vs-gl-gap-breakdown", getProfitVsGlGapBreakdown);
 router.get("/account/default-discount-sums", getCompanyDefaultDiscountSums);
+router.get(
+  "/account/shopify-payment-accounts-status",
+  getShopifyPaymentAccountsStatus,
+);
+router.post(
+  "/account/ensure-shopify-payment-accounts",
+  ensureShopifyPaymentAccounts,
+);
 
 // Reports
 router.get("/reports/income-statement", getIncomeStatement);

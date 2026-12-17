@@ -185,3 +185,45 @@ test("api records omit tokens and block another company", () => {
   assert.throws(() => assertSameCompany({ company_id: COMPANY_A }, COMPANY_B), /not available/);
   assert.equal(String(assertSameCompany({ company_id: COMPANY_A }, COMPANY_A)), COMPANY_A);
 });
+
+test("shopify payment gateways classify as COD, bank transfer, or paid online", () => {
+  const {
+    classifyShopifyPaymentMethod,
+  } = require("../utils/processHelpers");
+
+  assert.equal(
+    classifyShopifyPaymentMethod({
+      payment_gateway_names: ["Cash on Delivery (COD)"],
+      financial_status: "pending",
+    }),
+    "cash_on_delivery",
+  );
+  assert.equal(
+    classifyShopifyPaymentMethod({
+      payment_gateway_names: ["Bank Deposit"],
+      financial_status: "pending",
+    }),
+    "bank_transfer",
+  );
+  assert.equal(
+    classifyShopifyPaymentMethod({
+      payment_gateway_names: ["manual"],
+      financial_status: "pending",
+    }),
+    "bank_transfer",
+  );
+  assert.equal(
+    classifyShopifyPaymentMethod({
+      payment_gateway_names: ["Shopify Payments"],
+      financial_status: "paid",
+    }),
+    "paid_online",
+  );
+  assert.equal(
+    classifyShopifyPaymentMethod({
+      payment_gateway_names: [],
+      financial_status: "paid",
+    }),
+    "paid_online",
+  );
+});

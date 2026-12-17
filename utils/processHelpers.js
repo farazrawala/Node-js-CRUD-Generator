@@ -587,6 +587,128 @@ async function resolveCompanyDefaultCashAccountId(companyId) {
   return coalesceObjectId(company?.default_cash_account);
 }
 
+/** Company Shopify payment receive-in defaults (COD / bank / paid online / cash). */
+async function resolveCompanyShopifyPaymentAccounts(companyId) {
+  const cid = coalesceObjectId(companyId);
+  if (!cid) {
+    return {
+      cash: null,
+      cod: null,
+      bank_transfer: null,
+      paid_online: null,
+    };
+  }
+  const company = await Company.findOne({
+    _id: cid,
+    status: "active",
+    deletedAt: null,
+  })
+    .select(
+      "default_cash_account default_cod_account_id default_bank_transfer default_paid_online",
+    )
+    .lean();
+  return {
+    cash: coalesceObjectId(company?.default_cash_account),
+    cod: coalesceObjectId(company?.default_cod_account_id),
+    bank_transfer: coalesceObjectId(company?.default_bank_transfer),
+    paid_online: coalesceObjectId(company?.default_paid_online),
+  };
+}
+
+/** Company `default_cod_account_id` for Shopify Cash on Delivery orders. */
+async function resolveCompanyDefaultCodAccountId(companyId) {
+  const accounts = await resolveCompanyShopifyPaymentAccounts(companyId);
+  return accounts.cod;
+}
+
+function normalizeShopifyPaymentGatewayToken(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[_\-()/]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Shopify REST/GraphQL gateway labels on a remote order. */
+function shopifyPaymentGatewayNames(remoteOrder) {
+  const raw =
+    remoteOrder?.payment_gateway_names ||
+    remoteOrder?.paymentGatewayNames ||
+    remoteOrder?.payment_gateways ||
+    [];
+  if (!Array.isArray(raw)) return [];
+  return raw.map(normalizeShopifyPaymentGatewayToken).filter(Boolean);
+}
+
+/**
+ * Classify Shopify checkout payment for POS account selection.
+ * @returns {"cash_on_delivery"|"bank_transfer"|"paid_online"|"unknown"}
+ */
+function classifyShopifyPaymentMethod(remoteOrder) {
+  const gateways = shopifyPaymentGatewayNames(remoteOrder);
+  const fin = String(remoteOrder?.financial_status || "")
+    .trim()
+    .toLowerCase();
+
+  const isCod = gateways.some(
+    (g) =>
+      g === "cod" ||
+      g.includes("cash on delivery") ||
+      /(^|\s)cod(\s|$)/.test(g),
+  );
+  if (isCod) return "cash_on_delivery";
+
+  const isBank = gateways.some(
+    (g) =>
+      g.includes("bank transfer") ||
+      g.includes("bank deposit") ||
+      g.includes("wire transfer") ||
+      g.includes("money order") ||
+      g === "manual",
+  );
+  if (isBank) return "bank_transfer";
+
+  const isOnlineGateway = gateways.some(
+    (g) =>
+      g.includes("shopify payments") ||
+      g.includes("stripe") ||
+      g.includes("paypal") ||
+      g.includes("jazzcash") ||
+      g.includes("easypaisa") ||
+      g.includes("credit card") ||
+      g.includes("debit card") ||
+      g.includes("bogus"),
+  );
+  if (isOnlineGateway || fin === "paid" || fin === "partially_paid") {
+    return "paid_online";
+  }
+
+  return "unknown";
+}
+
+/**
+ * POS receive-in account for a Shopify order:
+ * COD → `default_cod_account_id`
+ * bank transfer → `default_bank_transfer`
+ * paid online → `default_paid_online`
+ * fallback → `default_cash_account`
+ */
+async function resolveShopifyPosPaymentAccountId(companyId, remoteOrder) {
+  const payment_method = classifyShopifyPaymentMethod(remoteOrder);
+  const accounts = await resolveCompanyShopifyPaymentAccounts(companyId);
+  if (payment_method === "cash_on_delivery" && accounts.cod) {
+    return { accountId: accounts.cod, payment_method };
+  }
+  if (payment_method === "bank_transfer" && accounts.bank_transfer) {
+    return { accountId: accounts.bank_transfer, payment_method };
+  }
+  if (payment_method === "paid_online" && accounts.paid_online) {
+    return { accountId: accounts.paid_online, payment_method };
+  }
+  return { accountId: accounts.cash, payment_method };
+}
+
 function resolveIntegrationId(process) {
   return coalesceObjectId(
     process?.integration_id?._id || process?.integration_id,
@@ -1874,11 +1996,21 @@ async function updatePosOrderFromRemote(existing, remoteOrder, store, ctx) {
   }
 
   if (!coalesceObjectId(existing?.payment_method_accounts_id)) {
-    const cashAccountId = await resolveCompanyDefaultCashAccountId(
-      header.company_id,
-    );
-    if (cashAccountId) {
-      patch.payment_method_accounts_id = cashAccountId;
+    if (String(store || "").toLowerCase() === "shopify") {
+      const { accountId } = await resolveShopifyPosPaymentAccountId(
+        header.company_id,
+        remoteOrder,
+      );
+      if (accountId) {
+        patch.payment_method_accounts_id = accountId;
+      }
+    } else {
+      const cashAccountId = await resolveCompanyDefaultCashAccountId(
+        header.company_id,
+      );
+      if (cashAccountId) {
+        patch.payment_method_accounts_id = cashAccountId;
+      }
     }
   }
 
@@ -3952,6 +4084,9 @@ module.exports = {
   categorySlugFromName,
   resolveCompanyId,
   resolveCompanyDefaultCashAccountId,
+  resolveCompanyDefaultCodAccountId,
+  classifyShopifyPaymentMethod,
+  resolveShopifyPosPaymentAccountId,
   resolveIntegrationId,
   resolveSyncStockTotals,
   syncStockQuantity,

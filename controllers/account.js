@@ -1273,6 +1273,223 @@ async function getCompanyDefaultDiscountSums(req, res) {
   }
 }
 
+/** Shopify receive-in accounts seeded on signup / ensure button. */
+const SHOPIFY_PAYMENT_ACCOUNT_SPECS = Object.freeze([
+  {
+    name: "Cash on delivery",
+    account_type: "account_receivable",
+    companyField: "default_cod_account_id",
+  },
+  {
+    name: "Bank Transfer",
+    account_type: "account_receivable",
+    companyField: "default_bank_transfer",
+  },
+  {
+    name: "Paid Online",
+    account_type: "current_asset",
+    companyField: "default_paid_online",
+  },
+]);
+
+function escapeRegexLiteral(value) {
+  return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+async function findActiveCompanyAccountByName(companyId, name) {
+  return AccountModel.findOne({
+    company_id: companyId,
+    name: { $regex: `^${escapeRegexLiteral(name)}$`, $options: "i" },
+    status: "active",
+    deletedAt: null,
+  }).lean();
+}
+
+/**
+ * GET /api/account/shopify-payment-accounts-status
+ * Whether the tenant still needs COD / Bank Transfer / Paid Online defaults.
+ */
+async function getShopifyPaymentAccountsStatus(req, res) {
+  try {
+    const companyId = coalesceObjectId(req.user?.company_id);
+    if (!companyId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authenticated company is required.",
+      });
+    }
+
+    const company = await Company.findOne({
+      _id: companyId,
+      status: "active",
+      deletedAt: null,
+    })
+      .select(
+        "default_cod_account_id default_bank_transfer default_paid_online",
+      )
+      .lean();
+    if (!company) {
+      return res.status(404).json({
+        success: false,
+        message: "Company not found.",
+      });
+    }
+
+    const accounts = [];
+    for (const spec of SHOPIFY_PAYMENT_ACCOUNT_SPECS) {
+      const existing = await findActiveCompanyAccountByName(
+        companyId,
+        spec.name,
+      );
+      const assignedId = coalesceObjectId(company[spec.companyField]);
+      const missingAccount = !existing?._id;
+      const missingAssignment = !assignedId;
+      accounts.push({
+        name: spec.name,
+        account_type: spec.account_type,
+        company_field: spec.companyField,
+        account_id: existing?._id || null,
+        assigned_id: assignedId || null,
+        missing_account: missingAccount,
+        missing_assignment: missingAssignment,
+        needs_setup: missingAccount || missingAssignment,
+      });
+    }
+
+    const needsSetup = accounts.some((row) => row.needs_setup);
+    return res.status(200).json({
+      success: true,
+      needs_setup: needsSetup,
+      accounts,
+    });
+  } catch (error) {
+    console.error("❌ getShopifyPaymentAccountsStatus:", error);
+    return res.status(500).json({
+      success: false,
+      message:
+        error?.message || "Failed to check Shopify payment account defaults",
+    });
+  }
+}
+
+/**
+ * POST /api/account/ensure-shopify-payment-accounts
+ * Create missing Cash on delivery / Bank Transfer / Paid Online accounts and
+ * assign them to the company default fields (idempotent).
+ */
+async function ensureShopifyPaymentAccounts(req, res) {
+  try {
+    const companyId = coalesceObjectId(req.user?.company_id);
+    if (!companyId) {
+      return res.status(401).json({
+        success: false,
+        message: "Authenticated company is required.",
+      });
+    }
+
+    const company = await Company.findOne({
+      _id: companyId,
+      status: "active",
+      deletedAt: null,
+    });
+    if (!company) {
+      return res.status(404).json({
+        success: false,
+        message: "Company not found.",
+      });
+    }
+
+    const created = [];
+    const reused = [];
+    const assigned = [];
+    const companyPatch = {};
+
+    for (const spec of SHOPIFY_PAYMENT_ACCOUNT_SPECS) {
+      let account = await findActiveCompanyAccountByName(companyId, spec.name);
+      let wasCreated = false;
+
+      if (!account?._id) {
+        const createReq = {
+          ...req,
+          body: {
+            name: spec.name,
+            account_type: spec.account_type,
+            company_id: companyId,
+            status: "active",
+            initial_balance: 0,
+          },
+          user: req.user,
+        };
+        const createResult = await performAccountCreate(createReq, true);
+        if (!createResult?.success || !createResult?.data?._id) {
+          return res.status(createResult?.status || 400).json({
+            success: false,
+            message: `Failed to create account: ${spec.name}`,
+            details: createResult,
+          });
+        }
+        account = createResult.data;
+        wasCreated = true;
+        created.push({
+          name: spec.name,
+          account_id: account._id,
+          company_field: spec.companyField,
+        });
+      } else {
+        reused.push({
+          name: spec.name,
+          account_id: account._id,
+          company_field: spec.companyField,
+        });
+      }
+
+      const currentAssigned = coalesceObjectId(company[spec.companyField]);
+      const accountId = coalesceObjectId(account._id);
+      if (String(currentAssigned || "") !== String(accountId || "")) {
+        companyPatch[spec.companyField] = accountId;
+        assigned.push({
+          name: spec.name,
+          account_id: accountId,
+          company_field: spec.companyField,
+        });
+      }
+    }
+
+    if (Object.keys(companyPatch).length) {
+      Object.assign(company, companyPatch);
+      const uid = coalesceObjectId(req.user?._id);
+      if (uid) company.updated_by = uid;
+      await company.save();
+    }
+
+    return res.status(200).json({
+      success: true,
+      message:
+        created.length || assigned.length
+          ? "Shopify payment accounts are ready."
+          : "Shopify payment accounts were already set up.",
+      created,
+      reused,
+      assigned,
+      defaults: {
+        default_cod_account_id: coalesceObjectId(
+          company.default_cod_account_id,
+        ),
+        default_bank_transfer: coalesceObjectId(company.default_bank_transfer),
+        default_paid_online: coalesceObjectId(company.default_paid_online),
+      },
+    });
+  } catch (error) {
+    console.error("❌ ensureShopifyPaymentAccounts:", error);
+    return res.status(error?.statusCode || 500).json({
+      success: false,
+      message:
+        error?.message || "Failed to ensure Shopify payment account defaults",
+      details: error?.details || error?.clientErrorPayload || undefined,
+    });
+  }
+}
+
 module.exports = {
   accountCreate,
   performAccountCreate,
@@ -1282,4 +1499,6 @@ module.exports = {
   getBalanceSheetDifference,
   getProfitVsGlGapBreakdown,
   getCompanyDefaultDiscountSums,
+  getShopifyPaymentAccountsStatus,
+  ensureShopifyPaymentAccounts,
 };
