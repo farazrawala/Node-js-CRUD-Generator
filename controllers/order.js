@@ -10555,15 +10555,28 @@ async function order_run_critical_tag_rules(req, res) {
       continue;
     }
 
-    const decision = criticalRulesUseJoins(tagRules)
-      ? evaluateCriticalRuleExpression(order, tagRules)
-      : {
-          matched: Boolean(firstCriticalRuleReason(order, tagRules, "remove") || firstCriticalRuleReason(order, tagRules, "add")),
-          action: firstCriticalRuleReason(order, tagRules, "remove") ? "remove" : "add",
-          reason: firstCriticalRuleReason(order, tagRules, "remove") || firstCriticalRuleReason(order, tagRules, "add"),
-        };
-    const removeReason = decision.matched && decision.action === "remove" ? decision.reason : "";
-    const addReason = decision.matched && decision.action === "add" ? decision.reason : "";
+    const removeRules = tagRules.filter((rule) => rule?.action === "remove");
+    const addRules = tagRules.filter((rule) => rule?.action !== "remove");
+    const removeDecision = removeRules.length
+      ? (criticalRulesUseJoins(removeRules)
+        ? evaluateCriticalRuleExpression(order, removeRules)
+        : {
+            matched: Boolean(firstCriticalRuleReason(order, removeRules, "remove")),
+            reason: firstCriticalRuleReason(order, removeRules, "remove"),
+          })
+      : { matched: false, reason: "" };
+    const addDecision = removeDecision.matched
+      ? { matched: false, reason: "" }
+      : (addRules.length
+        ? (criticalRulesUseJoins(addRules)
+          ? evaluateCriticalRuleExpression(order, addRules)
+          : {
+              matched: Boolean(firstCriticalRuleReason(order, addRules, "add")),
+              reason: firstCriticalRuleReason(order, addRules, "add"),
+            })
+        : { matched: false, reason: "" });
+    const removeReason = removeDecision.matched ? removeDecision.reason : "";
+    const addReason = addDecision.matched ? addDecision.reason : "";
     const removeMatch = Boolean(removeReason);
     const addMatch = Boolean(addReason);
     const hasCritical = (Array.isArray(order.tags) ? order.tags : []).some(
