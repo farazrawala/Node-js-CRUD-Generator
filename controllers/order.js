@@ -10349,10 +10349,71 @@ function criticalConditionMatches(order, rule) {
   return Boolean(criticalConditionReason(order, rule));
 }
 
+function criticalRulesUseJoins(rules) {
+  return rules.some((rule) => rule?.join === "and" || rule?.join === "or" || rule?.groupStart || rule?.groupEnd);
+}
+
+function evaluateCriticalRuleExpression(order, rules) {
+  const tokens = [];
+  rules.forEach((rule, index) => {
+    if (index > 0) tokens.push(rule?.join === "and" ? "AND" : "OR");
+    if (rule?.groupStart) tokens.push("(");
+    const reason = criticalConditionReason(order, rule);
+    tokens.push({ matched: Boolean(reason), reason });
+    if (rule?.groupEnd) tokens.push(")");
+  });
+
+  let cursor = 0;
+  const parseOr = () => {
+    let left = parseAnd();
+    while (tokens[cursor] === "OR") {
+      cursor += 1;
+      const right = parseAnd();
+      left = {
+        matched: left.matched || right.matched,
+        reason: left.matched ? left.reason : right.reason,
+      };
+    }
+    return left;
+  };
+  const parseAnd = () => {
+    let left = parsePrimary();
+    while (tokens[cursor] === "AND") {
+      cursor += 1;
+      const right = parsePrimary();
+      const matched = left.matched && right.matched;
+      left = {
+        matched,
+        reason: matched ? [left.reason, right.reason].filter(Boolean).join(" and ") : "",
+      };
+    }
+    return left;
+  };
+  const parsePrimary = () => {
+    if (tokens[cursor] === "(") {
+      cursor += 1;
+      const inner = parseOr();
+      if (tokens[cursor] === ")") cursor += 1;
+      return inner;
+    }
+    return tokens[cursor++] || { matched: false, reason: "" };
+  };
+
+  if (!rules.length) return { matched: false, reason: "" };
+  return parseOr();
+}
+
 function firstCriticalRuleReason(order, tagRules, action) {
-  for (const rule of tagRules) {
+  const rules = tagRules.filter((rule) => {
     const isRemove = rule?.action === "remove";
-    if (action === "remove" ? !isRemove : isRemove) continue;
+    return action === "remove" ? isRemove : !isRemove;
+  });
+  if (!rules.length) return "";
+  if (criticalRulesUseJoins(rules)) {
+    const result = evaluateCriticalRuleExpression(order, rules);
+    return result.matched ? result.reason : "";
+  }
+  for (const rule of rules) {
     const reason = criticalConditionReason(order, rule);
     if (reason) return reason;
   }

@@ -983,6 +983,9 @@ async function updateCriticalTagConditions(req, res) {
         action: rule?.action === "remove" ? "remove" : "add",
         field: String(rule?.field || "").trim(),
         value: String(rule?.value ?? ""),
+        join: rule?.join === "and" || rule?.join === "or" ? rule.join : "",
+        groupStart: Boolean(rule?.groupStart),
+        groupEnd: Boolean(rule?.groupEnd),
       }))
       .filter((rule) => rule.field);
 

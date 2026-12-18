@@ -154,6 +154,19 @@ const modelSchema = new mongoose.Schema(
               type: String,
               default: "",
             },
+            join: {
+              type: String,
+              enum: ["", "and", "or"],
+              default: "",
+            },
+            groupStart: {
+              type: Boolean,
+              default: false,
+            },
+            groupEnd: {
+              type: Boolean,
+              default: false,
+            },
           },
           { _id: false },
         ),
