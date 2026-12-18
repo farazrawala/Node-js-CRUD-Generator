@@ -136,6 +136,31 @@ const modelSchema = new mongoose.Schema(
       type: String,
       field_name: "Barcode Settings",
     },
+    critical_tag_conditions: {
+      type: [
+        new mongoose.Schema(
+          {
+            action: {
+              type: String,
+              enum: ["add", "remove"],
+              default: "add",
+            },
+            field: {
+              type: String,
+              trim: true,
+              default: "",
+            },
+            value: {
+              type: String,
+              default: "",
+            },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+      field_name: "Critical Tag Conditions",
+    },
     printer_settings: {
       type: String,
       field_name: "Printer Settings",

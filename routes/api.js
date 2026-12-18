@@ -173,6 +173,7 @@ const {
   order_update_status,
   order_update_tags,
   order_sync_critical_tag,
+  order_run_critical_tag_rules,
   order_mark_packed_by_scan,
   order_mark_return_received,
   order_import_courier_shipment_fields,
@@ -354,6 +355,7 @@ const {
   addCompanyDraftOrder,
   updateCompanyDraftOrder,
   removeCompanyDraftOrder,
+  updateCriticalTagConditions,
 } = require("../controllers/company");
 const {
   transactionBulkCreate,
@@ -946,6 +948,11 @@ router.delete("/company/remove-cache", removeCache);
 router.post("/company/remove-cache", removeCache);
 
 // POS draft orders on company.draft_orders
+router.patch(
+  "/company/:companyId/critical-tag-conditions",
+  updateCriticalTagConditions,
+);
+
 router.post("/company/draft-orders/:companyId", addCompanyDraftOrder);
 router.patch(
   "/company/draft-orders/:companyId/:draftId",
@@ -1093,6 +1100,8 @@ router.patch("/order/update-status/:id", order_update_status);
 router.post("/order/update-status/:id", order_update_status);
 router.post("/order/sync-critical-tag", order_sync_critical_tag);
 router.post("/order/sync-critical-tag/:id", order_sync_critical_tag);
+router.post("/order/run-critical-tag-rules", order_run_critical_tag_rules);
+router.post("/order/run-critical-tag-rules/:id", order_run_critical_tag_rules);
 router.patch("/order/update-tags/:id", order_update_tags);
 router.post("/order/update-tags/:id", order_update_tags);
 router.post("/order/mark-packed-by-scan", order_mark_packed_by_scan);

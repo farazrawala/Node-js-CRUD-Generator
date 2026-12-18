@@ -949,8 +949,72 @@ async function checkCompanySlugAvailable(req, res) {
   }
 }
 
+/**
+ * PATCH /company/:companyId/critical-tag-conditions
+ * Stores the Critical automatic-tagging rules on the company.
+ */
+async function updateCriticalTagConditions(req, res) {
+  try {
+    const companyId = coalesceObjectId(req.params.companyId);
+    if (!companyId) {
+      return res.status(400).json({
+        success: false,
+        message: "Company id is required",
+      });
+    }
+
+    let conditions = req.body?.critical_tag_conditions ?? req.body?.conditions;
+    if (typeof conditions === "string") {
+      try {
+        conditions = JSON.parse(conditions);
+      } catch {
+        conditions = null;
+      }
+    }
+    if (!Array.isArray(conditions)) {
+      return res.status(400).json({
+        success: false,
+        message: "critical_tag_conditions must be a list",
+      });
+    }
+
+    const cleaned = conditions
+      .map((rule) => ({
+        action: rule?.action === "remove" ? "remove" : "add",
+        field: String(rule?.field || "").trim(),
+        value: String(rule?.value ?? ""),
+      }))
+      .filter((rule) => rule.field);
+
+    const company = await Company.findByIdAndUpdate(
+      companyId,
+      { $set: { critical_tag_conditions: cleaned } },
+      { new: true, runValidators: true },
+    ).select("critical_tag_conditions");
+
+    if (!company) {
+      return res.status(404).json({
+        success: false,
+        message: "Company not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      critical_tag_conditions: company.critical_tag_conditions || [],
+    });
+  } catch (error) {
+    console.error("❌ updateCriticalTagConditions:", error?.message || error);
+    return res.status(500).json({
+      success: false,
+      message: error?.message || "Failed to save critical tag conditions",
+    });
+  }
+}
+
 module.exports = {
   companyCreate,
+  updateCriticalTagConditions,
   checkCompanySlugAvailable,
   getMyBranches,
   getAllForListing,

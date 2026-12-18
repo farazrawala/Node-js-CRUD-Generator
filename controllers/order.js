@@ -10268,6 +10268,316 @@ async function getPublicStaleTrackingOrders(req, res) {
   }
 }
 
+function criticalRuleTokens(value) {
+  return String(value || "")
+    .split(",")
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function criticalRuleSlug(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+}
+
+function orderNumberFromOrderNo(orderNo) {
+  const match = String(orderNo || "").match(/(\d+)\s*$/);
+  return match ? Number(match[1]) : null;
+}
+
+function orderInNumberRange(orderNo, value) {
+  const match = String(value || "").match(/(\d+)\D+(\d+)/);
+  if (!match) return false;
+  const number = orderNumberFromOrderNo(orderNo);
+  if (!Number.isFinite(number)) return false;
+  const from = Number(match[1]);
+  const to = Number(match[2]);
+  const low = Math.min(from, to);
+  const high = Math.max(from, to);
+  return number >= low && number <= high;
+}
+
+function criticalConditionReason(order, rule) {
+  const tags = (Array.isArray(order?.tags) ? order.tags : []).map((tag) =>
+    String(tag || "").trim().toLowerCase(),
+  );
+  const trackingId = String(
+    order?.courier_tracking_number || order?.tracking_number || "",
+  ).trim();
+  const trackingStatus = String(order?.tracking_status || "").toLowerCase();
+  const exactStatus = String(order?.exact_courier_status || "").toLowerCase();
+  const exactSlug = criticalRuleSlug(order?.exact_courier_status);
+  const tokens = criticalRuleTokens(rule?.value);
+  const foundToken = (text) => tokens.find((token) => text.includes(token));
+
+  switch (rule?.field) {
+    case "courier_status": {
+      const expected = criticalRuleSlug(rule?.value);
+      const matched = [order?.order_status, order?.tracking_status, order?.exact_courier_status]
+        .map(criticalRuleSlug)
+        .some((status) => status && status === expected);
+      return matched ? `courier status is ${rule.value}` : "";
+    }
+    case "tracking_status_contains": {
+      const hit = foundToken(trackingStatus);
+      return hit ? `found ${hit} in tracking status` : "";
+    }
+    case "exact_courier_status_is": {
+      const hit = tokens.find((token) => exactSlug === criticalRuleSlug(token));
+      return hit ? `found ${hit} in status` : "";
+    }
+    case "exact_courier_status_contains": {
+      const hit = foundToken(exactStatus);
+      return hit ? `found ${hit} in status` : "";
+    }
+    case "has_tag": {
+      const hit = tokens.find((token) => tags.includes(token));
+      return hit ? `has tag ${hit}` : "";
+    }
+    case "has_tracking_number":
+      return trackingId ? "has a tracking number" : "";
+    case "missing_tracking_number":
+      return trackingId ? "" : "does not have a tracking number";
+    default:
+      return "";
+  }
+}
+
+function criticalConditionMatches(order, rule) {
+  return Boolean(criticalConditionReason(order, rule));
+}
+
+function firstCriticalRuleReason(order, tagRules, action) {
+  for (const rule of tagRules) {
+    const isRemove = rule?.action === "remove";
+    if (action === "remove" ? !isRemove : isRemove) continue;
+    const reason = criticalConditionReason(order, rule);
+    if (reason) return reason;
+  }
+  return "";
+}
+
+const CRITICAL_TAG_RULES_EMAIL_TO = "johndavid78663@gmail.com";
+
+async function emailCriticalTagRuleSummary({ checked, skipped, marked, unmarked, added, removed, skippedLines }) {
+  try {
+    const { sendEmail } = require("../utils/orderUpdateMail");
+    const linesFor = (title, rows) => {
+      const body = rows.length
+        ? rows.map((row) => `${row.order_no || "Order"} :: ${row.reason}`).join("\n")
+        : "(none)";
+      return `${title}\n${body}`;
+    };
+    const text = [
+      "Critical tag rules",
+      "",
+      `Checked ${checked}. Added ${marked}. Removed ${unmarked}. Skipped ${skipped}.`,
+      "",
+      linesFor("Add tags.", added),
+      "",
+      linesFor("Remove tags.", removed),
+      "",
+      linesFor("Skipped.", skippedLines),
+    ].join("\n");
+    await sendEmail({
+      to: CRITICAL_TAG_RULES_EMAIL_TO,
+      subject: `Critical tag rules — added ${marked}, removed ${unmarked}`,
+      text,
+    });
+  } catch (err) {
+    console.error("critical tag rules email failed:", err?.message || err);
+  }
+}
+
+/**
+ * POST /api/order/run-critical-tag-rules
+ * POST /api/order/run-critical-tag-rules/:id
+ * Runs company.critical_tag_conditions. Order-number ranges with
+ * "Do not include" skip those orders. "Include" limits the run to that range
+ * when at least one include range is saved.
+ */
+async function order_run_critical_tag_rules(req, res) {
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId) {
+    return res.status(400).json({
+      success: false,
+      message: "Company was not found",
+    });
+  }
+
+  const company = await Company.findById(companyId)
+    .select("critical_tag_conditions")
+    .lean();
+  const rules = Array.isArray(company?.critical_tag_conditions)
+    ? company.critical_tag_conditions
+    : [];
+  if (!rules.length) {
+    return res.status(400).json({
+      success: false,
+      message: "No critical tag conditions are saved for this company",
+    });
+  }
+
+  const rawIds = [
+    req.params?.id,
+    ...(Array.isArray(req.body?.order_ids) ? req.body.order_ids : []),
+    ...(Array.isArray(req.body?.ids) ? req.body.ids : []),
+  ]
+    .map((id) => String(id || "").trim())
+    .filter((id) => mongoose.Types.ObjectId.isValid(id));
+  const orderIds = [...new Set(rawIds)];
+  const filter = {
+    deletedAt: null,
+    company_id: companyId,
+    ...(orderIds.length ? { _id: { $in: orderIds } } : {}),
+  };
+
+  const rangeRules = rules.filter((rule) => rule?.field === "order_number_range");
+  const includeRanges = rangeRules.filter((rule) => rule?.action === "add");
+  const excludeRanges = rangeRules.filter((rule) => rule?.action !== "add");
+  const tagRules = rules.filter((rule) => rule?.field !== "order_number_range");
+
+  let checked = 0;
+  let skipped = 0;
+  let marked = 0;
+  let unmarked = 0;
+  const added = [];
+  const removed = [];
+  const skippedLines = [];
+  const orders = [];
+  const ops = [];
+  const flush = async () => {
+    if (!ops.length) return;
+    await Order.bulkWrite(ops, { ordered: false });
+    ops.length = 0;
+  };
+
+  const cursor = Order.find(filter)
+    .select(
+      "order_no order_status tracking_status courier_tracking_number tracking_number exact_courier_status tags",
+    )
+    .lean()
+    .cursor();
+
+  for await (const order of cursor) {
+    checked += 1;
+    const excluded = excludeRanges.some((rule) =>
+      orderInNumberRange(order.order_no, rule.value),
+    );
+    const included =
+      !includeRanges.length ||
+      includeRanges.some((rule) => orderInNumberRange(order.order_no, rule.value));
+    if (excluded || !included) {
+      skipped += 1;
+      const range = excluded ? excludeRanges : includeRanges;
+      const reason = excluded
+        ? `order number is not included (${range[0]?.value || "range"})`
+        : `order number is outside the included range (${range[0]?.value || "range"})`;
+      skippedLines.push({ order_no: order.order_no || null, reason });
+      if (orderIds.length) {
+        orders.push({
+          order_id: order._id,
+          order_no: order.order_no || null,
+          action: "skipped",
+          reason,
+        });
+      }
+      continue;
+    }
+
+    const removeReason = firstCriticalRuleReason(order, tagRules, "remove");
+    const addReason = removeReason ? "" : firstCriticalRuleReason(order, tagRules, "add");
+    const removeMatch = Boolean(removeReason);
+    const addMatch = Boolean(addReason);
+    const hasCritical = (Array.isArray(order.tags) ? order.tags : []).some(
+      (tag) => String(tag || "").trim().toLowerCase() === "critical",
+    );
+    let action = "unchanged";
+    let reason = "";
+    if (addMatch && !hasCritical) {
+      action = "marked";
+      reason = addReason;
+      marked += 1;
+      added.push({ order_id: order._id, order_no: order.order_no || null, reason });
+      ops.push({
+        updateOne: {
+          filter: { _id: order._id },
+          update: { $addToSet: { tags: "critical" } },
+        },
+      });
+    } else if (!addMatch && hasCritical) {
+      action = "unmarked";
+      reason = removeReason || "no add rule matched";
+      unmarked += 1;
+      removed.push({ order_id: order._id, order_no: order.order_no || null, reason });
+      ops.push({
+        updateOne: {
+          filter: { _id: order._id },
+          update: { $pull: { tags: "critical" } },
+        },
+      });
+    }
+    if (orderIds.length) {
+      orders.push({
+        order_id: order._id,
+        order_no: order.order_no || null,
+        action,
+        reason: reason || null,
+      });
+    }
+    if (ops.length >= 500) await flush();
+  }
+  await flush();
+
+  const actorUserId = coalesceObjectId(req.user?._id);
+  const noteDocs = [
+    ...added.map((row) => ({ row, title: "Critical tag added" })),
+    ...removed.map((row) => ({ row, title: "Critical tag removed" })),
+  ].map(({ row, title }) => {
+    const noteDoc = {
+      order_id: row.order_id,
+      type: "notes",
+      note: `${title}. ${row.order_no || "Order"} :: ${row.reason}`,
+      company_id: companyId,
+      status: "active",
+      deletedAt: null,
+    };
+    if (actorUserId) {
+      noteDoc.created_by = actorUserId;
+      noteDoc.updated_by = actorUserId;
+    }
+    return noteDoc;
+  });
+  if (noteDocs.length) {
+    await OrderNotes.insertMany(noteDocs, { ordered: false }).catch((err) => {
+      console.error("critical tag rule notes failed:", err?.message || err);
+    });
+  }
+
+  await emailCriticalTagRuleSummary({
+    checked,
+    skipped,
+    marked,
+    unmarked,
+    added,
+    removed,
+    skippedLines,
+  });
+
+  return res.status(200).json({
+    success: true,
+    scope: orderIds.length ? "selected" : "all",
+    rules,
+    checked,
+    skipped,
+    marked,
+    unmarked,
+    ...(orderIds.length ? { orders } : {}),
+  });
+}
+
 module.exports = {
   // orderCreate,
   // orderUpdate,
@@ -10280,6 +10590,7 @@ module.exports = {
   order_update_status,
   order_update_tags,
   order_sync_critical_tag,
+  order_run_critical_tag_rules,
   order_mark_packed_by_scan,
   order_mark_return_received,
   order_import_courier_shipment_fields,

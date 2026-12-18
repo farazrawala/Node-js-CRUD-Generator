@@ -1227,6 +1227,7 @@ const CRITICAL_STATUS_KEYS = new Set([
   "pending",
   "cancelled",
   "canceled",
+  "failed",
 ]);
 
 /** True for order or tracking status return, pending, or cancelled. */
@@ -1249,13 +1250,18 @@ MODEL.isCriticalExactCourierStatus = function isCriticalExactCourierStatus(value
     .replace(/[\s-]+/g, "_");
   if (!key) return false;
   if (CRITICAL_STATUS_KEYS.has(key)) return true;
-  if (key.includes("return") || key.includes("pending") || key.includes("cancel")) {
+  if (
+    key.includes("return") ||
+    key.includes("pending") ||
+    key.includes("cancel") ||
+    key.includes("fail")
+  ) {
     return true;
   }
   return false;
 };
 
-/** Critical only when a live tracking id exists and exact_courier_status is return, pending, or cancelled. */
+/** Critical only when a live tracking id exists and exact_courier_status is return, pending, cancelled, or failed. */
 MODEL.shouldMarkCritical = function shouldMarkCritical(order) {
   const trackingId = String(
     order?.courier_tracking_number || order?.tracking_number || "",
