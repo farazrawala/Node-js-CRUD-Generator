@@ -10359,7 +10359,11 @@ function evaluateCriticalRuleExpression(order, rules) {
     if (index > 0) tokens.push(rule?.join === "and" ? "AND" : "OR");
     if (rule?.groupStart) tokens.push("(");
     const reason = criticalConditionReason(order, rule);
-    tokens.push({ matched: Boolean(reason), reason });
+    tokens.push({
+      matched: Boolean(reason),
+      reason,
+      action: rule?.action === "remove" ? "remove" : "add",
+    });
     if (rule?.groupEnd) tokens.push(")");
   });
 
@@ -10369,10 +10373,7 @@ function evaluateCriticalRuleExpression(order, rules) {
     while (tokens[cursor] === "OR") {
       cursor += 1;
       const right = parseAnd();
-      left = {
-        matched: left.matched || right.matched,
-        reason: left.matched ? left.reason : right.reason,
-      };
+      left = left.matched ? left : right;
     }
     return left;
   };
@@ -10385,6 +10386,7 @@ function evaluateCriticalRuleExpression(order, rules) {
       left = {
         matched,
         reason: matched ? [left.reason, right.reason].filter(Boolean).join(" and ") : "",
+        action: matched ? right.action || left.action : "",
       };
     }
     return left;
@@ -10548,8 +10550,15 @@ async function order_run_critical_tag_rules(req, res) {
       continue;
     }
 
-    const removeReason = firstCriticalRuleReason(order, tagRules, "remove");
-    const addReason = removeReason ? "" : firstCriticalRuleReason(order, tagRules, "add");
+    const decision = criticalRulesUseJoins(tagRules)
+      ? evaluateCriticalRuleExpression(order, tagRules)
+      : {
+          matched: Boolean(firstCriticalRuleReason(order, tagRules, "remove") || firstCriticalRuleReason(order, tagRules, "add")),
+          action: firstCriticalRuleReason(order, tagRules, "remove") ? "remove" : "add",
+          reason: firstCriticalRuleReason(order, tagRules, "remove") || firstCriticalRuleReason(order, tagRules, "add"),
+        };
+    const removeReason = decision.matched && decision.action === "remove" ? decision.reason : "";
+    const addReason = decision.matched && decision.action === "add" ? decision.reason : "";
     const removeMatch = Boolean(removeReason);
     const addMatch = Boolean(addReason);
     const hasCritical = (Array.isArray(order.tags) ? order.tags : []).some(
