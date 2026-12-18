@@ -10517,12 +10517,17 @@ async function order_run_critical_tag_rules(req, res) {
     ops.length = 0;
   };
 
-  const cursor = Order.find(filter)
+  const batchLimit = Math.min(Math.max(Number(req.body?.limit) || 0, 0), 500);
+  const batchSkip = Math.max(Number(req.body?.skip) || 0, 0);
+  const batched = batchLimit > 0 && !orderIds.length;
+  const total = batched ? await Order.countDocuments(filter) : 0;
+  const query = Order.find(filter)
     .select(
       "order_no order_status tracking_status courier_tracking_number tracking_number exact_courier_status tags",
     )
-    .lean()
-    .cursor();
+    .sort({ _id: 1 });
+  if (batched) query.skip(batchSkip).limit(batchLimit);
+  const cursor = query.lean().cursor();
 
   for await (const order of cursor) {
     checked += 1;
@@ -10626,15 +10631,17 @@ async function order_run_critical_tag_rules(req, res) {
     });
   }
 
-  await emailCriticalTagRuleSummary({
-    checked,
-    skipped,
-    marked,
-    unmarked,
-    added,
-    removed,
-    skippedLines,
-  });
+  if (!batched) {
+    await emailCriticalTagRuleSummary({
+      checked,
+      skipped,
+      marked,
+      unmarked,
+      added,
+      removed,
+      skippedLines,
+    });
+  }
 
   return res.status(200).json({
     success: true,
@@ -10644,6 +10651,14 @@ async function order_run_critical_tag_rules(req, res) {
     skipped,
     marked,
     unmarked,
+    ...(batched
+      ? {
+          total,
+          skip: batchSkip,
+          limit: batchLimit,
+          done: batchSkip + checked >= total,
+        }
+      : {}),
     ...(orderIds.length ? { orders } : {}),
   });
 }
