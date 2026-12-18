@@ -10349,6 +10349,48 @@ function criticalConditionMatches(order, rule) {
   return Boolean(criticalConditionReason(order, rule));
 }
 
+/** Same orders the list shows as "Add tracking": no live courier CN. */
+async function orderIdsWithVisibleTracking(orderDocs) {
+  const visible = new Set();
+  const ids = (Array.isArray(orderDocs) ? orderDocs : [])
+    .map((order) => order?._id)
+    .filter(Boolean);
+  if (!ids.length) return visible;
+  const CourierShipment = getCourierShipmentModel();
+  if (!CourierShipment) return visible;
+  const activeShipments = await CourierShipment.find({
+    order_id: { $in: ids },
+    deletedAt: null,
+    tracking_number: { $nin: [null, ""] },
+    shipment_status: { $nin: ["Cancelled", "Failed"] },
+  })
+    .select("order_id")
+    .lean();
+  for (const shipment of activeShipments) visible.add(String(shipment.order_id));
+  const cancelledShipments = await CourierShipment.find({
+    order_id: { $in: ids },
+    deletedAt: null,
+    tracking_number: { $nin: [null, ""] },
+    shipment_status: "Cancelled",
+  })
+    .select("order_id tracking_number")
+    .lean();
+  const cancelledKeys = new Set(
+    cancelledShipments.map(
+      (shipment) => `${shipment.order_id}:${String(shipment.tracking_number).trim()}`,
+    ),
+  );
+  for (const order of orderDocs) {
+    const key = String(order._id);
+    if (visible.has(key)) continue;
+    const trackingNumber = String(order?.courier_tracking_number || "").trim();
+    if (trackingNumber && !cancelledKeys.has(`${key}:${trackingNumber}`)) {
+      visible.add(key);
+    }
+  }
+  return visible;
+}
+
 function criticalRulesUseJoins(rules) {
   return rules.some((rule) => rule?.join === "and" || rule?.join === "or" || rule?.groupStart || rule?.groupEnd);
 }
@@ -10527,9 +10569,10 @@ async function order_run_critical_tag_rules(req, res) {
     )
     .sort({ _id: 1 });
   if (batched) query.skip(batchSkip).limit(batchLimit);
-  const cursor = query.lean().cursor();
+  const orderDocs = await query.lean();
+  const visibleTrackingIds = await orderIdsWithVisibleTracking(orderDocs);
 
-  for await (const order of cursor) {
+  for (const order of orderDocs) {
     checked += 1;
     const excluded = excludeRanges.some((rule) =>
       orderInNumberRange(order.order_no, rule.value),
@@ -10552,6 +10595,37 @@ async function order_run_critical_tag_rules(req, res) {
           reason,
         });
       }
+      continue;
+    }
+
+    const showsAddTracking = !visibleTrackingIds.has(String(order._id));
+    if (showsAddTracking) {
+      const hasCritical = (Array.isArray(order.tags) ? order.tags : []).some(
+        (tag) => String(tag || "").trim().toLowerCase() === "critical",
+      );
+      if (hasCritical) {
+        unmarked += 1;
+        removed.push({
+          order_id: order._id,
+          order_no: order.order_no || null,
+          reason: "Add tracking is showing",
+        });
+        ops.push({
+          updateOne: {
+            filter: { _id: order._id },
+            update: { $pull: { tags: "critical" } },
+          },
+        });
+      }
+      if (orderIds.length) {
+        orders.push({
+          order_id: order._id,
+          order_no: order.order_no || null,
+          action: hasCritical ? "unmarked" : "unchanged",
+          reason: "Add tracking is showing",
+        });
+      }
+      if (ops.length >= 500) await flush();
       continue;
     }
 
