@@ -945,7 +945,7 @@ async function runUserCompanySignupBody(req, session, tracker) {
     { name: "Fixed Asset", account_type: "fixed_asset" },
     { name: "Adjustment", account_type: "equity" },
     { name: "Withdraw", account_type: "other_expense" },
-    { name: "Cash on delivery", account_type: "account_receivable" },
+    { name: "Cash on Delivery", account_type: "account_receivable" },
     { name: "Bank Transfer", account_type: "current_asset" },
     { name: "Paid Online", account_type: "current_asset" },
   ];
@@ -1029,7 +1029,8 @@ async function runUserCompanySignupBody(req, session, tracker) {
         default_fixed_asset_account: createdAccountsData[13]._id,
         default_adjustment_account: createdAccountsData[14]._id,
         default_withdraw_account: createdAccountsData[15]._id,
-        default_cod_account_id: createdByName["Cash on delivery"]._id,
+        default_cod_account: createdByName["Cash on Delivery"]._id,
+        default_cod_account_id: createdByName["Cash on Delivery"]._id,
         default_bank_transfer: createdByName["Bank Transfer"]._id,
         default_paid_online: createdByName["Paid Online"]._id,
       },

@@ -1276,9 +1276,10 @@ async function getCompanyDefaultDiscountSums(req, res) {
 /** Shopify receive-in accounts seeded on signup / ensure button. */
 const SHOPIFY_PAYMENT_ACCOUNT_SPECS = Object.freeze([
   {
-    name: "Cash on delivery",
+    name: "Cash on Delivery",
     account_type: "account_receivable",
-    companyField: "default_cod_account_id",
+    companyField: "default_cod_account",
+    extraCompanyFields: ["default_cod_account_id"],
   },
   {
     name: "Bank Transfer",
@@ -1325,7 +1326,7 @@ async function getShopifyPaymentAccountsStatus(req, res) {
       deletedAt: null,
     })
       .select(
-        "default_cod_account_id default_bank_transfer default_paid_online",
+        "default_cod_account default_cod_account_id default_bank_transfer default_paid_online",
       )
       .lean();
     if (!company) {
@@ -1341,9 +1342,18 @@ async function getShopifyPaymentAccountsStatus(req, res) {
         companyId,
         spec.name,
       );
-      const assignedId = coalesceObjectId(company[spec.companyField]);
+      const companyFields = [
+        spec.companyField,
+        ...(spec.extraCompanyFields || []),
+      ];
+      const assignedId =
+        companyFields
+          .map((field) => coalesceObjectId(company[field]))
+          .find(Boolean) || null;
       const missingAccount = !existing?._id;
-      const missingAssignment = !assignedId;
+      const missingAssignment = companyFields.some(
+        (field) => !coalesceObjectId(company[field]),
+      );
       const wrongType =
         Boolean(existing?._id) &&
         String(existing.account_type || "") !== String(spec.account_type);
@@ -1378,7 +1388,7 @@ async function getShopifyPaymentAccountsStatus(req, res) {
 
 /**
  * POST /api/account/ensure-shopify-payment-accounts
- * Create missing Cash on delivery / Bank Transfer / Paid Online accounts and
+ * Create missing Cash on Delivery / Bank Transfer / Paid Online accounts and
  * assign them to the company default fields (idempotent).
  */
 async function ensureShopifyPaymentAccounts(req, res) {
@@ -1466,15 +1476,21 @@ async function ensureShopifyPaymentAccounts(req, res) {
         });
       }
 
-      const currentAssigned = coalesceObjectId(company[spec.companyField]);
       const accountId = coalesceObjectId(account._id);
-      if (String(currentAssigned || "") !== String(accountId || "")) {
-        companyPatch[spec.companyField] = accountId;
-        assigned.push({
-          name: spec.name,
-          account_id: accountId,
-          company_field: spec.companyField,
-        });
+      const companyFields = [
+        spec.companyField,
+        ...(spec.extraCompanyFields || []),
+      ];
+      for (const field of companyFields) {
+        const currentAssigned = coalesceObjectId(company[field]);
+        if (String(currentAssigned || "") !== String(accountId || "")) {
+          companyPatch[field] = accountId;
+          assigned.push({
+            name: spec.name,
+            account_id: accountId,
+            company_field: field,
+          });
+        }
       }
     }
 
@@ -1496,6 +1512,7 @@ async function ensureShopifyPaymentAccounts(req, res) {
       updated,
       assigned,
       defaults: {
+        default_cod_account: coalesceObjectId(company.default_cod_account),
         default_cod_account_id: coalesceObjectId(
           company.default_cod_account_id,
         ),

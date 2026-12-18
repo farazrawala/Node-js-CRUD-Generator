@@ -604,18 +604,20 @@ async function resolveCompanyShopifyPaymentAccounts(companyId) {
     deletedAt: null,
   })
     .select(
-      "default_cash_account default_cod_account_id default_bank_transfer default_paid_online",
+      "default_cash_account default_cod_account default_cod_account_id default_bank_transfer default_paid_online",
     )
     .lean();
   return {
     cash: coalesceObjectId(company?.default_cash_account),
-    cod: coalesceObjectId(company?.default_cod_account_id),
+    cod:
+      coalesceObjectId(company?.default_cod_account) ||
+      coalesceObjectId(company?.default_cod_account_id),
     bank_transfer: coalesceObjectId(company?.default_bank_transfer),
     paid_online: coalesceObjectId(company?.default_paid_online),
   };
 }
 
-/** Company `default_cod_account_id` for Shopify Cash on Delivery orders. */
+/** Company `default_cod_account` / `default_cod_account_id` for Shopify Cash on Delivery orders. */
 async function resolveCompanyDefaultCodAccountId(companyId) {
   const accounts = await resolveCompanyShopifyPaymentAccounts(companyId);
   return accounts.cod;
@@ -689,7 +691,7 @@ function classifyShopifyPaymentMethod(remoteOrder) {
 
 /**
  * POS receive-in account for a Shopify order:
- * COD → `default_cod_account_id`
+ * COD → `default_cod_account` (falls back to `default_cod_account_id`)
  * bank transfer → `default_bank_transfer`
  * paid online → `default_paid_online`
  * fallback → `default_cash_account`

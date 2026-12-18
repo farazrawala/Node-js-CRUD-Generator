@@ -11,6 +11,7 @@ const COMPANY_DEFAULT_ACCOUNT_REF_FIELDS = [
   "default_account_payable_account",
   "default_shipping_account",
   "default_equity_account_id",
+  "default_cod_account",
   "default_cod_account_id",
   "default_bank_transfer",
   "default_paid_online",
@@ -269,6 +270,11 @@ const modelSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "account",
       field_name: "Default Cash Account",
+    },
+    default_cod_account: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "account",
+      field_name: "Default COD Account",
     },
     default_sales_account: {
       type: mongoose.Schema.Types.ObjectId,

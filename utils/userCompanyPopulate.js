@@ -1,6 +1,7 @@
 /** Default GL / warehouse refs on `company` — keep in sync with `models/company.js`. */
 const COMPANY_DEFAULT_ACCOUNT_PATHS = [
   "default_cash_account",
+  "default_cod_account",
   "default_sales_account",
   "default_purchase_account",
   "default_sales_discount_account",
