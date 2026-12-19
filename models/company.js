@@ -416,6 +416,13 @@ const modelSchema = new mongoose.Schema(
       field_name: "Whatsapp Local Settings",
     },
 
+    whatsapp_order_confirmation_template: {
+      type: String,
+      field_name: "WhatsApp Order Confirmation Template",
+      default:
+        "Dear Customer, {{integration_store_name}} ki taraf se aapke order ki confirmation ke liye call ki gayi thi, lekin aapki taraf se koi response nahi mila. Barah-e-karam jald rabta karein taake aapka order confirm kiya ja sake.",
+    },
+
     /**
      * Local SMS alert settings (POS saves this as JSON string), same role as
      * `whatsapp_local_settings`. Shape:

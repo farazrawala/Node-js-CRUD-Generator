@@ -10579,8 +10579,8 @@ async function emailCriticalTagRuleSummary({ checked, skipped, marked, unmarked,
  * POST /api/order/run-critical-tag-rules
  * POST /api/order/run-critical-tag-rules/:id
  * Runs company.critical_tag_conditions. Order-number ranges with
- * "Do not include" skip those orders. "Include" limits the run to that range
- * when at least one include range is saved.
+ * "Do not include" keep those orders out of the tagged set and remove the tag.
+ * "Include" limits the run to that range when at least one include range is saved.
  */
 async function runCompanyTagRules(req, res, options = {}) {
   const tagName = String(options.tag || "critical").trim() || "critical";
@@ -10669,17 +10669,36 @@ async function runCompanyTagRules(req, res, options = {}) {
       !includeRanges.length ||
       includeRanges.some((rule) => orderInNumberRange(order.order_no, rule.value));
     if (excluded || !included) {
-      skipped += 1;
       const range = excluded ? excludeRanges : includeRanges;
       const reason = excluded
         ? `order number is not included (${range[0]?.value || "range"})`
         : `order number is outside the included range (${range[0]?.value || "range"})`;
-      skippedLines.push({ order_no: order.order_no || null, reason });
+      const hasCritical = (Array.isArray(order.tags) ? order.tags : []).some(
+        (tag) => String(tag || "").trim().toLowerCase() === tagName,
+      );
+      if (hasCritical) {
+        unmarked += 1;
+        removed.push({
+          order_id: order._id,
+          order_no: order.order_no || null,
+          reason,
+        });
+        ops.push({
+          updateOne: {
+            filter: { _id: order._id },
+            update: { $pull: { tags: tagName } },
+          },
+        });
+        if (ops.length >= 500) await flush();
+      } else {
+        skipped += 1;
+        skippedLines.push({ order_no: order.order_no || null, reason });
+      }
       if (orderIds.length) {
         orders.push({
           order_id: order._id,
           order_no: order.order_no || null,
-          action: "skipped",
+          action: hasCritical ? "unmarked" : "skipped",
           reason,
         });
       }

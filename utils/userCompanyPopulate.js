@@ -28,6 +28,7 @@ const COMPANY_CLIENT_SCALAR_FIELDS = [
   "company_banner",
   "barcode_settings",
   "printer_settings",
+  "whatsapp_order_confirmation_template",
 ];
 
 /** Ensure populated `company_id` includes stable keys for the client (null when unset). */
