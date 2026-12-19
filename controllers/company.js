@@ -953,7 +953,20 @@ async function checkCompanySlugAvailable(req, res) {
  * PATCH /company/:companyId/critical-tag-conditions
  * Stores the Critical automatic-tagging rules on the company.
  */
-async function updateCriticalTagConditions(req, res) {
+function cleanTagConditions(conditions) {
+  return conditions
+    .map((rule) => ({
+      action: rule?.action === "remove" ? "remove" : "add",
+      field: String(rule?.field || "").trim(),
+      value: String(rule?.value ?? ""),
+      join: rule?.join === "and" || rule?.join === "or" ? rule.join : "",
+      groupStart: Boolean(rule?.groupStart),
+      groupEnd: Boolean(rule?.groupEnd),
+    }))
+    .filter((rule) => rule.field);
+}
+
+async function updateCompanyTagConditions(req, res, field, bodyKeys) {
   try {
     const companyId = coalesceObjectId(req.params.companyId);
     if (!companyId) {
@@ -963,7 +976,9 @@ async function updateCriticalTagConditions(req, res) {
       });
     }
 
-    let conditions = req.body?.critical_tag_conditions ?? req.body?.conditions;
+    let conditions = bodyKeys
+      .map((key) => req.body?.[key])
+      .find((value) => value != null) ?? req.body?.conditions;
     if (typeof conditions === "string") {
       try {
         conditions = JSON.parse(conditions);
@@ -974,26 +989,16 @@ async function updateCriticalTagConditions(req, res) {
     if (!Array.isArray(conditions)) {
       return res.status(400).json({
         success: false,
-        message: "critical_tag_conditions must be a list",
+        message: `${field} must be a list`,
       });
     }
 
-    const cleaned = conditions
-      .map((rule) => ({
-        action: rule?.action === "remove" ? "remove" : "add",
-        field: String(rule?.field || "").trim(),
-        value: String(rule?.value ?? ""),
-        join: rule?.join === "and" || rule?.join === "or" ? rule.join : "",
-        groupStart: Boolean(rule?.groupStart),
-        groupEnd: Boolean(rule?.groupEnd),
-      }))
-      .filter((rule) => rule.field);
-
+    const cleaned = cleanTagConditions(conditions);
     const company = await Company.findByIdAndUpdate(
       companyId,
-      { $set: { critical_tag_conditions: cleaned } },
+      { $set: { [field]: cleaned } },
       { new: true, runValidators: true },
-    ).select("critical_tag_conditions");
+    ).select(field);
 
     if (!company) {
       return res.status(404).json({
@@ -1004,20 +1009,38 @@ async function updateCriticalTagConditions(req, res) {
 
     return res.status(200).json({
       success: true,
-      critical_tag_conditions: company.critical_tag_conditions || [],
+      [field]: company[field] || [],
     });
   } catch (error) {
-    console.error("❌ updateCriticalTagConditions:", error?.message || error);
+    console.error(`❌ update ${field}:`, error?.message || error);
     return res.status(500).json({
       success: false,
-      message: error?.message || "Failed to save critical tag conditions",
+      message: error?.message || `Failed to save ${field}`,
     });
   }
+}
+
+async function updateCriticalTagConditions(req, res) {
+  return updateCompanyTagConditions(req, res, "critical_tag_conditions", [
+    "critical_tag_conditions",
+  ]);
+}
+
+/**
+ * PATCH /company/:companyId/notconfirm-tag-conditions
+ * Stores the Not confirm automatic-tagging rules on the company.
+ */
+async function updateConfirmedByCallConditions(req, res) {
+  return updateCompanyTagConditions(req, res, "notconfirm_tag_conditions", [
+    "notconfirm_tag_conditions",
+    "confirmed_by_call_conditions",
+  ]);
 }
 
 module.exports = {
   companyCreate,
   updateCriticalTagConditions,
+  updateConfirmedByCallConditions,
   checkCompanySlugAvailable,
   getMyBranches,
   getAllForListing,

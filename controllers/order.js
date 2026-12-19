@@ -2989,6 +2989,19 @@ function buildPaymentNotReceivedFilter(query = {}) {
   };
 }
 
+/**
+ * `?not_confirmed_by_call=1`: orders that do not have the `confirmed_by_call` tag.
+ */
+function buildNotConfirmedByCallFilter(query = {}) {
+  const on = ["1", "true", "yes"].includes(
+    String(query?.not_confirmed_by_call || "").trim().toLowerCase(),
+  );
+  if (!on) return {};
+  return {
+    tags: { $nin: ["confirmed_by_call"] },
+  };
+}
+
 /** Courier sync queue: delivered orders do not need another tracking sync. */
 function buildExcludeDeliveredFilter(query = {}) {
   const on = ["1", "true", "yes"].includes(
@@ -3161,6 +3174,7 @@ async function getOrdersWithItems(
     ...buildExcludeDeliveredFilter(req.query),
     ...buildNoLabelPrintFilter(req.query),
     ...buildPaymentNotReceivedFilter(req.query),
+    ...buildNotConfirmedByCallFilter(req.query),
   };
   const populate = buildPopulateFromQuery(req.query || {}, "order");
   if (
@@ -10543,7 +10557,16 @@ async function emailCriticalTagRuleSummary({ checked, skipped, marked, unmarked,
  * "Do not include" skip those orders. "Include" limits the run to that range
  * when at least one include range is saved.
  */
-async function order_run_critical_tag_rules(req, res) {
+async function runCompanyTagRules(req, res, options = {}) {
+  const tagName = String(options.tag || "critical").trim() || "critical";
+  const conditionsField = String(options.conditionsField || "critical_tag_conditions").trim();
+  const emptyMessage =
+    options.emptyMessage || "No critical tag conditions are saved for this company";
+  const applyAddTrackingException = options.applyAddTrackingException !== false;
+  const sendSummaryEmail = options.sendSummaryEmail !== false;
+  const noteAdded = options.noteAdded || "Critical tag added";
+  const noteRemoved = options.noteRemoved || "Critical tag removed";
+
   const companyId = coalesceObjectId(req.user?.company_id);
   if (!companyId) {
     return res.status(400).json({
@@ -10553,15 +10576,15 @@ async function order_run_critical_tag_rules(req, res) {
   }
 
   const company = await Company.findById(companyId)
-    .select("critical_tag_conditions")
+    .select(conditionsField)
     .lean();
-  const rules = Array.isArray(company?.critical_tag_conditions)
-    ? company.critical_tag_conditions
+  const rules = Array.isArray(company?.[conditionsField])
+    ? company[conditionsField]
     : [];
   if (!rules.length) {
     return res.status(400).json({
       success: false,
-      message: "No critical tag conditions are saved for this company",
+      message: emptyMessage,
     });
   }
 
@@ -10638,10 +10661,10 @@ async function order_run_critical_tag_rules(req, res) {
       continue;
     }
 
-    const showsAddTracking = !visibleTrackingIds.has(String(order._id));
+    const showsAddTracking = applyAddTrackingException && !visibleTrackingIds.has(String(order._id));
     if (showsAddTracking) {
       const hasCritical = (Array.isArray(order.tags) ? order.tags : []).some(
-        (tag) => String(tag || "").trim().toLowerCase() === "critical",
+        (tag) => String(tag || "").trim().toLowerCase() === tagName,
       );
       if (hasCritical) {
         unmarked += 1;
@@ -10653,7 +10676,7 @@ async function order_run_critical_tag_rules(req, res) {
         ops.push({
           updateOne: {
             filter: { _id: order._id },
-            update: { $pull: { tags: "critical" } },
+            update: { $pull: { tags: tagName } },
           },
         });
       }
@@ -10694,7 +10717,7 @@ async function order_run_critical_tag_rules(req, res) {
     const removeMatch = Boolean(removeReason);
     const addMatch = Boolean(addReason);
     const hasCritical = (Array.isArray(order.tags) ? order.tags : []).some(
-      (tag) => String(tag || "").trim().toLowerCase() === "critical",
+      (tag) => String(tag || "").trim().toLowerCase() === tagName,
     );
     let action = "unchanged";
     let reason = "";
@@ -10706,7 +10729,7 @@ async function order_run_critical_tag_rules(req, res) {
       ops.push({
         updateOne: {
           filter: { _id: order._id },
-          update: { $addToSet: { tags: "critical" } },
+          update: { $addToSet: { tags: tagName } },
         },
       });
     } else if (!addMatch && hasCritical) {
@@ -10717,7 +10740,7 @@ async function order_run_critical_tag_rules(req, res) {
       ops.push({
         updateOne: {
           filter: { _id: order._id },
-          update: { $pull: { tags: "critical" } },
+          update: { $pull: { tags: tagName } },
         },
       });
     }
@@ -10735,8 +10758,8 @@ async function order_run_critical_tag_rules(req, res) {
 
   const actorUserId = coalesceObjectId(req.user?._id);
   const noteDocs = [
-    ...added.map((row) => ({ row, title: "Critical tag added" })),
-    ...removed.map((row) => ({ row, title: "Critical tag removed" })),
+    ...added.map((row) => ({ row, title: noteAdded })),
+    ...removed.map((row) => ({ row, title: noteRemoved })),
   ].map(({ row, title }) => {
     const noteDoc = {
       order_id: row.order_id,
@@ -10758,7 +10781,7 @@ async function order_run_critical_tag_rules(req, res) {
     });
   }
 
-  if (!batched) {
+  if (!batched && sendSummaryEmail) {
     await emailCriticalTagRuleSummary({
       checked,
       skipped,
@@ -10790,6 +10813,34 @@ async function order_run_critical_tag_rules(req, res) {
   });
 }
 
+async function order_run_critical_tag_rules(req, res) {
+  return runCompanyTagRules(req, res, {
+    tag: "critical",
+    conditionsField: "critical_tag_conditions",
+    emptyMessage: "No critical tag conditions are saved for this company",
+    applyAddTrackingException: true,
+    sendSummaryEmail: true,
+    noteAdded: "Critical tag added",
+    noteRemoved: "Critical tag removed",
+  });
+}
+
+/**
+ * POST /api/order/run-confirmed-by-call-rules
+ * Runs company.notconfirm_tag_conditions and adds or removes confirmed_by_call.
+ */
+async function order_run_confirmed_by_call_rules(req, res) {
+  return runCompanyTagRules(req, res, {
+    tag: "confirmed_by_call",
+    conditionsField: "notconfirm_tag_conditions",
+    emptyMessage: "No not confirm conditions are saved for this company",
+    applyAddTrackingException: false,
+    sendSummaryEmail: false,
+    noteAdded: "Confirmed by call added",
+    noteRemoved: "Confirmed by call removed",
+  });
+}
+
 module.exports = {
   // orderCreate,
   // orderUpdate,
@@ -10804,6 +10855,7 @@ module.exports = {
   dropIncompleteAddressWhenConfirmedByCall,
   order_sync_critical_tag,
   order_run_critical_tag_rules,
+  order_run_confirmed_by_call_rules,
   order_mark_packed_by_scan,
   order_mark_return_received,
   order_import_courier_shipment_fields,
