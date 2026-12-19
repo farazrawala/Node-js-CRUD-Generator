@@ -66,6 +66,9 @@ const {
 const {
   dropIncompleteAddressWhenConfirmedByCall,
 } = require("../utils/orderTags");
+const {
+  buildNotConfirmRangeClauses,
+} = require("../utils/notConfirmTagRules");
 const WhatsappMessage = require("../models/whatsapp_message");
 const SmsMessage = require("../models/sms_message");
 const User = require("../models/user");
@@ -83,6 +86,7 @@ const {
   aggregateArPeriodMovement,
 } = require("../utils/receivablesReport");
 const { profitByOrderItem } = require("./order_item");
+const { invalidateModuleListCaches } = require("../utils/redisCache");
 
 let CourierShipmentModel = null;
 function getCourierShipmentModel() {
@@ -2991,15 +2995,26 @@ function buildPaymentNotReceivedFilter(query = {}) {
 
 /**
  * `?not_confirmed_by_call=1`: orders that do not have the `confirmed_by_call` tag.
+ * Saved notconfirm_tag_conditions order-number ranges also limit the list.
  */
-function buildNotConfirmedByCallFilter(query = {}) {
+async function buildNotConfirmedByCallFilter(query = {}, companyId) {
   const on = ["1", "true", "yes"].includes(
     String(query?.not_confirmed_by_call || "").trim().toLowerCase(),
   );
   if (!on) return {};
-  return {
+  const filter = {
     tags: { $nin: ["confirmed_by_call"] },
   };
+  const companyObjectId = coalesceObjectId(companyId);
+  if (!companyObjectId) return filter;
+  const company = await Company.findById(companyObjectId)
+    .select("notconfirm_tag_conditions")
+    .lean();
+  const rangeClauses = buildNotConfirmRangeClauses(
+    company?.notconfirm_tag_conditions,
+  );
+  if (rangeClauses.length) filter.$and = rangeClauses;
+  return filter;
 }
 
 /** Courier sync queue: delivered orders do not need another tracking sync. */
@@ -3174,8 +3189,17 @@ async function getOrdersWithItems(
     ...buildExcludeDeliveredFilter(req.query),
     ...buildNoLabelPrintFilter(req.query),
     ...buildPaymentNotReceivedFilter(req.query),
-    ...buildNotConfirmedByCallFilter(req.query),
   };
+  const notConfirmedByCallFilter = await buildNotConfirmedByCallFilter(
+    req.query,
+    req.user?.company_id,
+  );
+  const { $and: notConfirmedRangeClauses, ...notConfirmedByCallRest } =
+    notConfirmedByCallFilter;
+  Object.assign(filter, notConfirmedByCallRest);
+  if (Array.isArray(notConfirmedRangeClauses) && notConfirmedRangeClauses.length) {
+    filter.$and = [...(filter.$and || []), ...notConfirmedRangeClauses];
+  }
   const populate = buildPopulateFromQuery(req.query || {}, "order");
   if (
     !populate.some(
@@ -10692,6 +10716,18 @@ async function runCompanyTagRules(req, res, options = {}) {
       continue;
     }
 
+    if (!tagRules.length) {
+      if (orderIds.length) {
+        orders.push({
+          order_id: order._id,
+          order_no: order.order_no || null,
+          action: "unchanged",
+          reason: "no tag rule saved",
+        });
+      }
+      continue;
+    }
+
     const removeRules = tagRules.filter((rule) => rule?.action === "remove");
     const addRules = tagRules.filter((rule) => rule?.action !== "remove");
     const removeDecision = removeRules.length
@@ -10813,6 +10849,160 @@ async function runCompanyTagRules(req, res, options = {}) {
   });
 }
 
+const ORDER_PAYMENT_STATUS_OPTIONS = [
+  {
+    key: "default_cod_account",
+    fallbackKey: "default_cod_account_id",
+    label: "Cash on Delivery",
+  },
+  { key: "default_bank_transfer", label: "Bank Transfer" },
+  { key: "default_paid_online", label: "Paid Online" },
+];
+
+function companyPaymentAccountId(company, option) {
+  return (
+    coalesceObjectId(company?.[option.key]) ||
+    (option.fallbackKey ? coalesceObjectId(company?.[option.fallbackKey]) : null)
+  );
+}
+
+/**
+ * PATCH /api/order/update-payment-method/:id
+ * Sets the order receive-in account to one of the company's three payment defaults.
+ */
+async function order_update_payment_method(req, res) {
+  const orderId = String(req.params?.id || "").trim();
+  if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "Invalid id",
+      details: "id must be a valid order ObjectId",
+      type: "invalid_id",
+    });
+  }
+
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "company_id is required",
+      details: "Authenticated user must have company_id",
+      type: "validation",
+    });
+  }
+
+  const requestedKey = String(
+    req.body?.payment_status || req.body?.paymentStatus || "",
+  ).trim();
+  const requestedAccountId = coalesceObjectId(
+    req.body?.payment_method_accounts_id || req.body?.account_id,
+  );
+  const option = ORDER_PAYMENT_STATUS_OPTIONS.find(
+    (item) => item.key === requestedKey,
+  );
+
+  try {
+    const company = await Company.findOne({
+      _id: companyId,
+      status: "active",
+      deletedAt: null,
+    })
+      .select(
+        "default_cod_account default_cod_account_id default_bank_transfer default_paid_online",
+      )
+      .lean();
+    if (!company) {
+      return res.status(404).json({
+        success: false,
+        status: 404,
+        message: "Company not found",
+      });
+    }
+
+    const allowed = ORDER_PAYMENT_STATUS_OPTIONS.map((item) => ({
+      ...item,
+      accountId: companyPaymentAccountId(company, item),
+    })).filter((item) => item.accountId);
+
+    let chosen = null;
+    if (option) {
+      chosen = allowed.find((item) => item.key === option.key) || null;
+      if (!chosen) {
+        return res.status(400).json({
+          success: false,
+          status: 400,
+          message: `${option.label} account is not set on this company`,
+        });
+      }
+    } else if (requestedAccountId) {
+      chosen =
+        allowed.find(
+          (item) => String(item.accountId) === String(requestedAccountId),
+        ) || null;
+    }
+
+    if (!chosen) {
+      return res.status(400).json({
+        success: false,
+        status: 400,
+        message:
+          "Choose Cash on Delivery, Bank Transfer, or Paid Online",
+        allowed: ORDER_PAYMENT_STATUS_OPTIONS.map((item) => item.key),
+      });
+    }
+
+    const actorUserId = coalesceObjectId(req.user?._id);
+    const updated = await Order.findOneAndUpdate(
+      {
+        _id: orderId,
+        company_id: companyId,
+        status: "active",
+        deletedAt: null,
+      },
+      {
+        $set: {
+          payment_method_accounts_id: chosen.accountId,
+          ...(actorUserId ? { updated_by: actorUserId } : {}),
+        },
+      },
+      { new: true },
+    )
+      .populate("payment_method_accounts_id", "name")
+      .lean();
+
+    if (!updated) {
+      return res.status(404).json({
+        success: false,
+        status: 404,
+        message: "Order not found",
+      });
+    }
+
+    await invalidateModuleListCaches(companyId, "order").catch(() => {});
+
+    return res.status(200).json({
+      success: true,
+      status: 200,
+      message: "Payment status updated",
+      data: {
+        order: updated,
+        payment_status: chosen.key,
+        payment_method_accounts_id: chosen.accountId,
+        payment_label: chosen.label,
+      },
+    });
+  } catch (error) {
+    console.error("order_update_payment_method:", error?.message || error);
+    return res.status(500).json({
+      success: false,
+      status: 500,
+      message: error?.message || "Failed to update payment status",
+    });
+  }
+}
+
 async function order_run_critical_tag_rules(req, res) {
   return runCompanyTagRules(req, res, {
     tag: "critical",
@@ -10852,6 +11042,7 @@ module.exports = {
   order_update,
   order_update_status,
   order_update_tags,
+  order_update_payment_method,
   dropIncompleteAddressWhenConfirmedByCall,
   order_sync_critical_tag,
   order_run_critical_tag_rules,
