@@ -100,10 +100,13 @@ function bookingOptionsFromReq(req) {
     codAmount:
       req.body?.codAmount ??
       req.body?.cod_amount ??
+      req.body?.cod_amount_receivable ??
+      req.body?.codAmountReceivable ??
       req.body?.amount ??
       req.body?.total_amount ??
       req.query?.codAmount ??
       req.query?.cod_amount ??
+      req.query?.cod_amount_receivable ??
       req.query?.amount ??
       req.query?.total_amount,
     city:
@@ -423,6 +426,7 @@ async function printLabel(req, res) {
       codAmount:
         req.query?.codAmount ??
         req.query?.cod_amount ??
+        req.query?.cod_amount_receivable ??
         req.query?.amount ??
         req.query?.totalAmount ??
         req.query?.total_amount,

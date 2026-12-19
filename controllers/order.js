@@ -174,7 +174,7 @@ async function attachCourierTrackingToOrders(orders) {
   })
     .sort({ created_at: -1 })
     .select(
-      "order_id tracking_number courier label_url shipment_status api_request",
+      "order_id tracking_number courier label_url shipment_status api_request cod_amount",
     )
     .lean();
 
@@ -288,6 +288,10 @@ async function attachCourierTrackingToOrders(orders) {
           shipment_status: shipment.shipment_status || null,
           booked_at: courierClock?.booked || null,
           courier_last_event_at: courierClock?.last || null,
+          cod_amount:
+            shipment.cod_amount != null && shipment.cod_amount !== ""
+              ? Number(shipment.cod_amount)
+              : null,
         },
       };
     }
@@ -5331,10 +5335,12 @@ async function getOrderByOrderNo(req, res) {
     normalizePopulatedCompanyForClient(data.company_id);
   }
 
+  const [withTracking] = await attachCourierTrackingToOrders([data]);
+
   return res.status(200).json({
     success: true,
     status: 200,
-    data,
+    data: withTracking || data,
   });
 }
 

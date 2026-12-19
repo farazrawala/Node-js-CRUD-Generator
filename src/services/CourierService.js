@@ -573,7 +573,13 @@ async function createShipment(orderId, options = {}) {
       rawIsCod === "true" ||
       rawIsCod === "1" ||
       rawIsCod === 1;
-    const rawAmount = options.codAmount ?? options.cod_amount ?? options.amount ?? options.total_amount;
+    const rawAmount =
+      options.codAmount ??
+      options.cod_amount ??
+      options.cod_amount_receivable ??
+      options.codAmountReceivable ??
+      options.amount ??
+      options.total_amount;
     if (hasCodFlag) {
       if (isCod) {
         let amount = Number(rawAmount);
@@ -720,9 +726,15 @@ async function createShipment(orderId, options = {}) {
         typeof OrderModel.mapPosOrderStatusToWebsiteStatus === "function"
           ? OrderModel.mapPosOrderStatusToWebsiteStatus("packed")
           : "packed";
+      const bookedCod = Number(order.codAmount ?? result.codAmount ?? 0);
       const orderUpdate = {
         order_status: "packed",
         courier_tracking_number: String(result.trackingNumber || ""),
+        // Persist the Add tracking "Total amount" (collectable COD) on the order.
+        cod_amount_receivable:
+          Number.isFinite(bookedCod) && bookedCod > 0
+            ? Math.round(bookedCod * 100) / 100
+            : 0,
       };
       if (websiteStatus) {
         orderUpdate.order_website_status = websiteStatus;
@@ -2422,6 +2434,25 @@ async function printLabel(orderId, options = {}) {
   if (!shipment) throw shipmentNotFound(`order:${orderId}`);
 
   const company = await mongoose.model("company").findById(shipment.company_id).lean();
+  const orderForLabel = shipment.order_id
+    ? await mongoose.model("order").findById(shipment.order_id).lean()
+    : null;
+  const savedReceivableRaw =
+    orderForLabel?.cod_amount_receivable ?? orderForLabel?.codAmountReceivable;
+  const savedReceivable = Number(savedReceivableRaw);
+  if (
+    savedReceivableRaw != null &&
+    savedReceivableRaw !== "" &&
+    Number.isFinite(savedReceivable) &&
+    savedReceivable >= 0
+  ) {
+    options = {
+      ...options,
+      codAmount: options.codAmount ?? savedReceivable,
+      cod_amount: options.cod_amount ?? savedReceivable,
+      isCod: options.isCod ?? savedReceivable > 0,
+    };
+  }
   const { driver } = await resolveDriver(company, shipment.courier);
   const result = await driver.printLabel(shipment.toObject(), {
     printtype: options.printtype,
@@ -2473,7 +2504,11 @@ async function printLabel(orderId, options = {}) {
           rawIsCod === "0" ||
           rawIsCod === 0;
         const queryAmount = Number(
-          options.codAmount ?? options.cod_amount ?? options.amount ?? options.total_amount,
+          options.codAmount ??
+            options.cod_amount ??
+            options.cod_amount_receivable ??
+            options.amount ??
+            options.total_amount,
         );
         const codAmount = Number.isFinite(queryAmount)
           ? queryAmount

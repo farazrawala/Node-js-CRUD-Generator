@@ -572,6 +572,16 @@ const modelSchema = new mongoose.Schema(
       min: 0,
       field_name: "Total amount",
     },
+    /**
+     * COD collect amount saved from Add tracking (Total amount).
+     * 0 when the booking is not cash on delivery.
+     */
+    cod_amount_receivable: {
+      type: Number,
+      default: null,
+      min: 0,
+      field_name: "COD Amount Receivable",
+    },
     order_type: {
       type: String,
       enum: ["offline", "online", "bigcommerce", "website", "shop"],
