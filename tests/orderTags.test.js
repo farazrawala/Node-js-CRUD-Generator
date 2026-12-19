@@ -130,4 +130,29 @@ describe("order_update_tags", () => {
     const saved = await Order.findById(order._id).lean();
     assert.deepEqual(saved.tags, ["stock_awaiting", "confirmed_by_call"]);
   });
+
+  it("adds packed without changing POS or website status", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+
+    const order = await Order.create({
+      company_id: companyId,
+      status: "active",
+      order_status: "packed",
+      order_website_status: "packed",
+      tags: ["confirmed_by_call"],
+    });
+
+    const result = await call(orderUpdateTags, {
+      params: { id: String(order._id) },
+      body: {
+        tags: ["confirmed_by_call", "packed"],
+      },
+    });
+
+    assert.equal(result.code, 200, JSON.stringify(result.body));
+    const saved = await Order.findById(order._id).lean();
+    assert.deepEqual(saved.tags, ["confirmed_by_call", "packed"]);
+    assert.equal(saved.order_status, "packed");
+    assert.equal(saved.order_website_status, "packed");
+  });
 });
