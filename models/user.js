@@ -17,6 +17,7 @@ function companyIdRequiredForRoles(roles) {
 const PERMISSION_MODULE_KEYS = [
   "pos",
   "orders",
+  "oms",
   "purchase-orders",
   "purchase-order-returns",
   "sales-returns",
@@ -30,9 +31,12 @@ const PERMISSION_MODULE_KEYS = [
   "warehouse",
   "warehouse-inventory",
   "stock",
+  "stock-recounts",
+  "low-stock-alerts",
   "adjustments",
   "company",
   "barcode-print",
+  "printer-settings",
   "attributes",
   "users",
   "amount-transfers",
@@ -41,19 +45,24 @@ const PERMISSION_MODULE_KEYS = [
   "balance-sheet",
   "advance-balance-sheet",
   "profit-vs-gl-gap",
+  "profit-report",
+  "product-pulse",
+  "order-pulse",
   "income-statement",
   "ledger",
   "payments",
   "payment-receipts",
   "expenses",
   "transactions",
+  "whatsapp-messages",
   "logs",
-  "support-tickets",
+  "support",
   "tasks",
   // Legacy / SPA aliases — keep so existing saved permissions are not stripped
   "order",
   "proces",
   "category",
+  "support-tickets",
 ];
 
 /** Keys allowed on each permission row (matches permissionSetSchema). */
@@ -139,7 +148,14 @@ function permissionRowToPlain(row) {
 
 /** Drop unknown module / action keys so clients cannot inject privilege buckets. */
 function sanitizeUserPermissions(plain) {
-  const src = plain && typeof plain === "object" ? plain : {};
+  const src = plain && typeof plain === "object" ? { ...plain } : {};
+  // SPA saves `support`; older admin rows used `support-tickets`.
+  if (src.support == null && src["support-tickets"] != null) {
+    src.support = src["support-tickets"];
+  }
+  if (src["support-tickets"] == null && src.support != null) {
+    src["support-tickets"] = src.support;
+  }
   const out = {};
   for (const mod of PERMISSION_MODULE_KEYS) {
     if (!Object.prototype.hasOwnProperty.call(src, mod)) continue;
