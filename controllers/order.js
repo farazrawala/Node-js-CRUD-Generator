@@ -540,13 +540,101 @@ function productIsUsableForCompany(
 ) {
   if (!product) return false;
   if (product.deletedAt) return false;
-  const status = String(product.status || "").trim();
-  if (status !== "active") {
-    // OMS duplicate (and similar) may re-create carts that still reference
-    // inactive SKUs; allow those when explicitly opted in.
+  const status = String(product.status || "").trim().toLowerCase();
+  // Product edit treats a missing status as Active. Only an explicit inactive
+  // value blocks a sale. OMS duplicate may opt in to inactive SKUs.
+  if (status === "inactive" || status === "disabled" || status === "deleted") {
     if (!(allowInactive && status === "inactive")) return false;
   }
   return companyIdString(product.company_id) === companyStr;
+}
+
+function productIsInactiveOrDeleted(product) {
+  if (!product) return true;
+  if (product.deletedAt) return true;
+  const status = String(product.status || "").trim().toLowerCase();
+  return status === "inactive" || status === "disabled" || status === "deleted";
+}
+
+/**
+ * Drop cart lines whose product is missing, deleted, or inactive.
+ * Wrong-company and ambiguous names stay on the order and still fail validation.
+ * Mutates `lines` in place.
+ */
+async function dropInactiveOrDeletedCartLines({
+  lines,
+  companyId,
+  session = null,
+} = {}) {
+  const companyStr = companyIdString(companyId);
+  const refs = (lines || []).map((line) => ({
+    line,
+    ...normalizeLineProductRef(line),
+  }));
+  const objectIds = [
+    ...new Set(refs.map((r) => r.id).filter((id) => isStrictObjectId(id))),
+  ];
+  let byIdQuery =
+    objectIds.length ?
+      Product.find({ _id: { $in: objectIds } }).select(
+        "product_name status deletedAt company_id",
+      )
+    : null;
+  if (session && byIdQuery) byIdQuery = byIdQuery.session(session);
+  const byIdRows = byIdQuery ? await byIdQuery.lean() : [];
+  const anyById = new Map(byIdRows.map((p) => [String(p._id), p]));
+
+  const kept = [];
+  const removed = [];
+  for (const ref of refs) {
+    // Name-based ids are resolved later. Only drop a line when the ObjectId
+    // is missing from the catalog, or the saved product is inactive/deleted.
+    if (!isStrictObjectId(ref.id)) {
+      kept.push(ref.line);
+      continue;
+    }
+    const product = anyById.get(ref.id) || null;
+    const sameCompany =
+      product && companyIdString(product.company_id) === companyStr;
+    const drop =
+      !product ||
+      (sameCompany && productIsInactiveOrDeleted(product));
+    if (drop) {
+      removed.push({
+        product_id: ref.id || null,
+        product_name:
+          String(product?.product_name || ref.name || ref.id || "").trim() ||
+          "Product",
+      });
+      continue;
+    }
+    kept.push(ref.line);
+  }
+
+  if (Array.isArray(lines)) {
+    lines.splice(0, lines.length, ...kept);
+  }
+  return removed;
+}
+
+function throwIfNoSellableLines(lines, removed) {
+  if (lines.length > 0) return;
+  const names = (removed || [])
+    .map((row) => row.product_name)
+    .filter(Boolean)
+    .slice(0, 3);
+  const message = names.length
+    ? `Removed inactive or deleted products: ${names.join(", ")}. Add another product before saving.`
+    : "Order lines required";
+  throwWithClientErrorPayload({
+    success: false,
+    status: 400,
+    error: "Order lines required",
+    message,
+    details: message,
+    type: "validation",
+    removed_products: removed || [],
+  });
 }
 
 function pickProductMatch(candidates, companyStr, { allowInactive = false } = {}) {
@@ -581,6 +669,14 @@ function productFailureClientRow(f) {
     line_number: f.line_number || null,
     message: f.message || null,
   };
+}
+
+/** Removed or later-inactivated SKUs must not block restoring their stock. */
+function isStaleProductAlertFailure(alertResult) {
+  if (!alertResult || alertResult.success) return false;
+  if (alertResult.type === "not_found") return true;
+  const msg = String(alertResult.message || alertResult.details || "");
+  return /its status is ["']?(inactive|disabled|deleted)["']?/i.test(msg);
 }
 
 function throwStockAlertFailure(alertResult, extra = {}) {
@@ -1938,8 +2034,12 @@ async function applyOrderLineReplaceInventory({
   }
 
   const productIdsForAlert = new Set();
+  const newProductIdsForAlert = new Set();
   for (const key of allKeys) {
     productIdsForAlert.add(key.split(":")[0]);
+  }
+  for (const key of newMap.keys()) {
+    newProductIdsForAlert.add(key.split(":")[0]);
   }
   for (const productIdStr of productIdsForAlert) {
     const onHandAfter = await sumWarehouseInventoryQtyForProduct(
@@ -1957,6 +2057,14 @@ async function applyOrderLineReplaceInventory({
       logUrl,
     });
     if (!alertResult.success) {
+      // The line being replaced can already be inactive or deleted. Restoring
+      // its stock must still succeed so the new variation can be saved.
+      if (
+        !newProductIdsForAlert.has(productIdStr) &&
+        isStaleProductAlertFailure(alertResult)
+      ) {
+        continue;
+      }
       throwStockAlertFailure(alertResult);
     }
   }
@@ -3893,6 +4001,14 @@ async function order_save(req, res) {
   );
 
   try {
+    if (!allowInactiveProducts) {
+      const removed = await dropInactiveOrDeletedCartLines({
+        lines,
+        companyId: req.user?.company_id,
+      });
+      throwIfNoSellableLines(lines, removed);
+      if (removed.length) req.removedUnavailableProducts = removed;
+    }
     await assertCartProductsBelongToCompany({
       lines,
       companyId: req.user?.company_id,
@@ -4633,6 +4749,12 @@ async function order_update(req, res) {
   const lines = parseOrderLineItems(req.body);
   if (lines.length > 0) {
     try {
+      const removed = await dropInactiveOrDeletedCartLines({
+        lines,
+        companyId: req.user?.company_id,
+      });
+      throwIfNoSellableLines(lines, removed);
+      if (removed.length) req.removedUnavailableProducts = removed;
       await assertCartProductsBelongToCompany({
         lines,
         companyId: req.user?.company_id,
@@ -5033,6 +5155,9 @@ async function order_update(req, res) {
           logUrl: req.originalUrl || req.path || "/api/order/order_update",
         });
         if (!alertResult.success) {
+          if (isStaleProductAlertFailure(alertResult)) {
+            continue;
+          }
           throwStockAlertFailure(alertResult);
         }
       }

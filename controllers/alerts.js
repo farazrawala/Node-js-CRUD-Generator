@@ -41,8 +41,8 @@ function productIdentityLabel(product, productIdStr) {
 function productNotFoundReason(product) {
   if (!product) return "no product exists with this id";
   if (product.deletedAt) return "it is deleted";
-  const status = String(product.status || "").trim();
-  if (status && status !== "active") {
+  const status = String(product.status || "").trim().toLowerCase();
+  if (status === "inactive" || status === "disabled" || status === "deleted") {
     return `its status is "${status}"`;
   }
   return "it does not belong to this company";
@@ -191,9 +191,14 @@ async function evaluateProductStockAlert({
 
       company_id: companyFilter,
 
-      status: "active",
-
       deletedAt: null,
+
+      $or: [
+        { status: { $regex: "^active$", $options: "i" } },
+        { status: { $exists: false } },
+        { status: null },
+        { status: "" },
+      ],
     }).select("product_name product_code alert_qty stock sku"),
 
     session,
