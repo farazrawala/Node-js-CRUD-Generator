@@ -2994,7 +2994,7 @@ function buildPaymentNotReceivedFilter(query = {}) {
 }
 
 /**
- * `?not_confirmed_by_call=1`: orders that do not have the `confirmed_by_call` tag.
+ * `?not_confirmed_by_call=1`: pending orders that do not have the `confirmed_by_call` tag.
  * Saved notconfirm_tag_conditions order-number ranges also limit the list.
  */
 async function buildNotConfirmedByCallFilter(query = {}, companyId) {
@@ -3004,6 +3004,7 @@ async function buildNotConfirmedByCallFilter(query = {}, companyId) {
   if (!on) return {};
   const filter = {
     tags: { $nin: ["confirmed_by_call"] },
+    order_status: /^pending$/i,
   };
   const companyObjectId = coalesceObjectId(companyId);
   if (!companyObjectId) return filter;
@@ -10954,6 +10955,34 @@ async function order_update_payment_method(req, res) {
     }
 
     const actorUserId = coalesceObjectId(req.user?._id);
+    const existing = await Order.findOne({
+      _id: orderId,
+      company_id: companyId,
+      status: "active",
+      deletedAt: null,
+    })
+      .populate("payment_method_accounts_id", "name")
+      .lean();
+
+    if (!existing) {
+      return res.status(404).json({
+        success: false,
+        status: 404,
+        message: "Order not found",
+      });
+    }
+
+    const previousAccountId = coalesceObjectId(
+      existing.payment_method_accounts_id?._id || existing.payment_method_accounts_id,
+    );
+    const previousOption = allowed.find(
+      (item) => String(item.accountId) === String(previousAccountId || ""),
+    );
+    const previousLabel =
+      previousOption?.label ||
+      String(existing.payment_method_accounts_id?.name || "").trim();
+    const changed = String(previousAccountId || "") !== String(chosen.accountId);
+
     const updated = await Order.findOneAndUpdate(
       {
         _id: orderId,
@@ -10972,12 +11001,25 @@ async function order_update_payment_method(req, res) {
       .populate("payment_method_accounts_id", "name")
       .lean();
 
-    if (!updated) {
-      return res.status(404).json({
-        success: false,
-        status: 404,
-        message: "Order not found",
-      });
+    let noteRow = null;
+    if (changed) {
+      const actor = String(req.user?.name || req.user?.email || "").trim();
+      const noteText = previousLabel
+        ? `Payment type changed from ${previousLabel} to ${chosen.label}${actor ? ` by ${actor}` : ""}`
+        : `Payment type set to ${chosen.label}${actor ? ` by ${actor}` : ""}`;
+      const noteDoc = {
+        order_id: updated._id,
+        type: "notes",
+        note: noteText,
+        company_id: companyId,
+        status: "active",
+        deletedAt: null,
+      };
+      if (actorUserId) {
+        noteDoc.created_by = actorUserId;
+        noteDoc.updated_by = actorUserId;
+      }
+      noteRow = await OrderNotes.create(noteDoc);
     }
 
     await invalidateModuleListCaches(companyId, "order").catch(() => {});
@@ -10991,6 +11033,13 @@ async function order_update_payment_method(req, res) {
         payment_status: chosen.key,
         payment_method_accounts_id: chosen.accountId,
         payment_label: chosen.label,
+        note: noteRow
+          ? {
+              _id: noteRow._id,
+              note: noteRow.note,
+              createdAt: noteRow.createdAt,
+            }
+          : null,
       },
     });
   } catch (error) {
