@@ -2821,7 +2821,7 @@ function isFetchOrderInventoryInsufficientError(err) {
   );
 }
 
-/** Order kept, stock not deducted: tag it `stock_awaiting` and log why. */
+/** Order kept, stock not deducted: log why. The stock_awaiting tag is manual only. */
 async function markFetchOrderStockAwaiting({
   req,
   process,
@@ -2832,11 +2832,6 @@ async function markFetchOrderStockAwaiting({
   reason,
   error,
 }) {
-  await Order.updateOne(
-    { _id: order._id },
-    { $addToSet: { tags: "stock_awaiting" } },
-  );
-
   if (stats) {
     stats.inventory_stock_awaiting = (stats.inventory_stock_awaiting || 0) + 1;
   }

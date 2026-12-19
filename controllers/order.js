@@ -63,6 +63,9 @@ const {
   shouldQueueSmsForOrder,
   buildSmsOrderMessage,
 } = require("../utils/companySmsSettings");
+const {
+  dropIncompleteAddressWhenConfirmedByCall,
+} = require("../utils/orderTags");
 const WhatsappMessage = require("../models/whatsapp_message");
 const SmsMessage = require("../models/sms_message");
 const User = require("../models/user");
@@ -8258,6 +8261,7 @@ async function order_merge(req, res) {
  * Body: { tags: string[] } full replace
  * Optional: { add: string[], remove: string[] } merge into current tags
  * Allowed: Order.ORDER_TAG_VALUES
+ * Saving `confirmed_by_call` also removes `incomplete_address`.
  */
 async function order_update_tags(req, res) {
   const orderId = String(req.params?.id || "").trim();
@@ -8351,6 +8355,8 @@ async function order_update_tags(req, res) {
     for (const t of normalizeList(removeRaw)) current.delete(t);
     nextTags = [...current];
   }
+
+  nextTags = dropIncompleteAddressWhenConfirmedByCall(nextTags);
 
   const previousTags = [...(existingOrder.tags || [])];
   const same =
@@ -10795,6 +10801,7 @@ module.exports = {
   order_update,
   order_update_status,
   order_update_tags,
+  dropIncompleteAddressWhenConfirmedByCall,
   order_sync_critical_tag,
   order_run_critical_tag_rules,
   order_mark_packed_by_scan,
