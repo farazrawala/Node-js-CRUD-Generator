@@ -583,9 +583,14 @@ async function createShipment(orderId, options = {}) {
     if (hasCodFlag) {
       if (isCod) {
         let amount = Number(rawAmount);
-        // Fall back to order total when UI sent COD without a usable amount
-        // (common when amount_received > total_amount leaves remaining COD at 0).
-        if (!Number.isFinite(amount) || amount <= 0) {
+        const amountMissing =
+          rawAmount == null ||
+          rawAmount === "" ||
+          !Number.isFinite(amount) ||
+          amount < 0;
+        // Keep an explicit 0 from Add tracking (paid / nothing to collect).
+        // Fall back to the order total only when the UI omitted the amount.
+        if (amountMissing) {
           amount = Number(
             order.declaredValue ??
               order.total_amount ??

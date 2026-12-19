@@ -5278,6 +5278,14 @@ async function getOrderByOrderNo(req, res) {
 
   const filter = { status: "active", deletedAt: null };
   const popFields = buildPopulateFromQuery(req.query || {}, "order");
+  if (
+    !popFields.some(
+      (p) =>
+        (typeof p === "string" ? p : p?.path) === "payment_method_accounts_id",
+    )
+  ) {
+    popFields.push("payment_method_accounts_id");
+  }
   const findOneOrder = (extraFilter) => {
     let q = Order.findOne({ ...extraFilter, ...filter });
     for (const spec of popFields) {
@@ -8374,6 +8382,26 @@ async function order_update_tags(req, res) {
   if (!hadReturnReceived && hasReturnReceived) {
     $set.returned_received_timestamp = new Date();
     if (actorUserId) $set.return_received_by = actorUserId;
+  }
+
+  const hadPaymentReceived = previousTags.includes("payment_received");
+  const hasPaymentReceived = nextTags.includes("payment_received");
+  if (!hadPaymentReceived && hasPaymentReceived) {
+    try {
+      const accountId = coalesceObjectId(existingOrder.payment_method_accounts_id);
+      if (accountId) {
+        const account = await mongoose
+          .model("account")
+          .findById(accountId)
+          .select("name")
+          .lean();
+        if (/bank\s*transfer/i.test(String(account?.name || ""))) {
+          $set.cod_amount_receivable = 0;
+        }
+      }
+    } catch {
+      /* keep tag update even if the payment account lookup fails */
+    }
   }
 
   const updatedOrder = await Order.findOneAndUpdate(
