@@ -71,6 +71,13 @@ after(async () => {
   await mongoose.disconnect();
 });
 
+describe("ORDER_TAG_VALUES", () => {
+  it("allows not_answering", () => {
+    const OrderModel = require("../models/order");
+    assert.ok(OrderModel.ORDER_TAG_VALUES.includes("not_answering"));
+  });
+});
+
 describe("dropIncompleteAddressWhenConfirmedByCall", () => {
   it("removes incomplete_address when confirmed_by_call is present", () => {
     assert.deepEqual(
@@ -129,6 +136,29 @@ describe("order_update_tags", () => {
 
     const saved = await Order.findById(order._id).lean();
     assert.deepEqual(saved.tags, ["stock_awaiting", "confirmed_by_call"]);
+  });
+
+  it("saves the not_answering tag", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+
+    const order = await Order.create({
+      company_id: companyId,
+      status: "active",
+      tags: ["stock_awaiting"],
+    });
+
+    const result = await call(orderUpdateTags, {
+      params: { id: String(order._id) },
+      body: {
+        tags: ["stock_awaiting", "not_answering"],
+      },
+    });
+
+    assert.equal(result.code, 200, JSON.stringify(result.body));
+    assert.deepEqual(result.body.data.tags, ["stock_awaiting", "not_answering"]);
+
+    const saved = await Order.findById(order._id).lean();
+    assert.deepEqual(saved.tags, ["stock_awaiting", "not_answering"]);
   });
 
   it("adds packed without changing POS or website status", async (t) => {
