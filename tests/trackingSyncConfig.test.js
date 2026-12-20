@@ -5,9 +5,24 @@ const { connectMonogodb } = require("../connection");
 const {
   getIntervalMs,
   getSyncBatchSize,
+  isEnabled,
 } = require("../src/jobs/trackingSync.job");
 
 describe("tracking sync configuration", () => {
+  it("turns off when COURIER_TRACKING_SYNC_ENABLED is false", () => {
+    const previous = process.env.COURIER_TRACKING_SYNC_ENABLED;
+    try {
+      process.env.COURIER_TRACKING_SYNC_ENABLED = "false";
+      assert.equal(isEnabled(), false);
+
+      process.env.COURIER_TRACKING_SYNC_ENABLED = "true";
+      assert.equal(isEnabled(), true);
+    } finally {
+      if (previous === undefined) delete process.env.COURIER_TRACKING_SYNC_ENABLED;
+      else process.env.COURIER_TRACKING_SYNC_ENABLED = previous;
+    }
+  });
+
   it("uses an hourly interval by default and supports an override", () => {
     const previous = process.env.COURIER_TRACKING_SYNC_MS;
     try {

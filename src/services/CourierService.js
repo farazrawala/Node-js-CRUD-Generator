@@ -2771,7 +2771,13 @@ async function syncOpenShipments(options = {}) {
   };
 
   const excludeIds = [];
+  const shouldContinue =
+    typeof options.shouldContinue === "function" ? options.shouldContinue : null;
   for (let page = 0; page < maxPages; page += 1) {
+    if (shouldContinue && !shouldContinue()) {
+      summary.stopped = true;
+      break;
+    }
     const open = await findSyncableShipments(pageSize, {
       companyId: options.companyId,
       courierIds: options.courierIds,
@@ -2783,9 +2789,14 @@ async function syncOpenShipments(options = {}) {
     summary.total += open.length;
 
     for (const shipment of open) {
+      if (shouldContinue && !shouldContinue()) {
+        summary.stopped = true;
+        break;
+      }
       excludeIds.push(shipment._id);
       await scanOneShipment(shipment, summary);
     }
+    if (summary.stopped) break;
 
     if (open.length < pageSize) break;
     if (page + 1 >= maxPages) summary.has_more = true;

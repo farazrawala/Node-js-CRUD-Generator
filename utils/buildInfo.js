@@ -66,7 +66,16 @@ function getDeployVersionPayload() {
     appEnv: process.env.APP_ENV || null,
     nodeEnv: process.env.NODE_ENV || "development",
     pid: process.pid,
+    trackingSync: readTrackingSyncStatus(),
   };
+}
+
+function readTrackingSyncStatus() {
+  try {
+    return require("../src/jobs/trackingSync.job").getTrackingSyncStatus();
+  } catch (_) {
+    return null;
+  }
 }
 
 function getHealthPayload(basePath) {
