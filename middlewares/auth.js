@@ -254,6 +254,11 @@ async function checkHeaderAuthentication(req, res, next) {
     "/api/shopify/webhooks",
     "/shopify/health",
     "/api/shopify/health",
+    // Meta social inbox: webhook (X-Hub-Signature-256 verified) and OAuth callback (signed state)
+    "/social-inbox/webhook",
+    "/api/social-inbox/webhook",
+    "/social-inbox/callback",
+    "/api/social-inbox/callback",
     // SMS worker routes (public, company_id query — same pattern as whatsapp_message)
     "/sms_message/on-hold",
     "/api/sms_message/on-hold",

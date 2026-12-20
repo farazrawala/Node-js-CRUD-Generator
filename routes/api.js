@@ -1647,6 +1647,10 @@ router.use("/courier", courierRoutes);
 const shopifyAppRoutes = require("../src/shopify/routes");
 router.use("/shopify", shopifyAppRoutes);
 
+/** Social inbox: Facebook Page Messenger + Instagram Direct (Meta Graph API). */
+const socialInboxRoutes = require("../src/socialInbox/routes");
+router.use("/social-inbox", socialInboxRoutes);
+
 // Frontend aliases (sales-returns edit page uses sales_order_return/*).
 // Register after dynamic routes; accept PATCH/PUT/POST (some proxies rewrite PATCH).
 router.post("/sales_order_return/sales_order_return_create", salesReturnCreate);

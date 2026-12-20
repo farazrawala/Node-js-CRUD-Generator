@@ -1,0 +1,210 @@
+/**
+ * Social inbox HTTP API. Mounted at /api/social-inbox.
+ * /webhook and /callback are public (allowlisted in middlewares/auth.js);
+ * the webhook checks X-Hub-Signature-256 and the callback checks signed state.
+ * @module src/socialInbox/routes
+ */
+
+const express = require("express");
+const mongoose = require("mongoose");
+const { coalesceObjectId } = require("../../utils/modelHelper");
+const { env, frontendUrl } = require("./config");
+const { verifyWebhookSignature, verifyWebhookHandshake } = require("./signatures");
+const service = require("./service");
+
+const router = express.Router();
+
+function companyIdFromRequest(req) {
+  const raw = coalesceObjectId(req?.user?.company_id);
+  if (!raw || !mongoose.isValidObjectId(String(raw))) {
+    throw service.httpError(401, "Authenticated company_id is required");
+  }
+  return new mongoose.Types.ObjectId(String(raw));
+}
+
+function userIdFromRequest(req) {
+  const raw = coalesceObjectId(req?.user?._id);
+  return raw && mongoose.isValidObjectId(String(raw))
+    ? new mongoose.Types.ObjectId(String(raw))
+    : undefined;
+}
+
+function sendError(res, error, extra = {}) {
+  const status = error.status || 500;
+  if (status >= 500) console.error("[social-inbox]", error?.message || error);
+  res.status(status).json({
+    success: false,
+    message: status >= 500 && !error.status ? "Social inbox request failed." : error.message,
+    code: error.code || undefined,
+    data: extra.data ?? null,
+  });
+}
+
+function wrap(handler) {
+  return async (req, res) => {
+    try {
+      await handler(req, res);
+    } catch (error) {
+      sendError(res, error, { data: error.failedMessage ? { messages: [error.failedMessage] } : null });
+    }
+  };
+}
+
+function redirectToSettings(res, params) {
+  const target = new URL(`${frontendUrl()}/social-inbox/settings`);
+  Object.entries(params).forEach(([key, value]) => {
+    if (value) target.searchParams.set(key, String(value).slice(0, 300));
+  });
+  return res.redirect(target.toString());
+}
+
+// ---- public: Meta ----------------------------------------------------------
+
+router.get("/webhook", (req, res) => {
+  const verifyToken = env("META_VERIFY_TOKEN");
+  if (!verifyToken) {
+    return res.status(503).json({ success: false, message: "META_VERIFY_TOKEN is not set." });
+  }
+  const challenge = verifyWebhookHandshake(req.query, verifyToken);
+  if (challenge == null) {
+    return res.status(403).json({ success: false, message: "Webhook verification failed." });
+  }
+  return res.status(200).type("text/plain").send(challenge);
+});
+
+router.post("/webhook", async (req, res) => {
+  const secret = env("META_APP_SECRET");
+  if (!secret) {
+    return res.status(503).json({ success: false, message: "META_APP_SECRET is not set." });
+  }
+  if (!verifyWebhookSignature(req.rawBody, req.get("x-hub-signature-256"), secret)) {
+    return res.status(401).json({ success: false, message: "Invalid webhook signature." });
+  }
+  try {
+    const result = await service.ingestWebhook(req.body);
+    return res.status(200).json({ success: true, message: "ok", data: result });
+  } catch (error) {
+    console.error("[social-inbox] webhook:", error?.message || error);
+    // 200 stops Meta from retrying a payload that will keep failing.
+    return res.status(200).json({ success: false, message: "Webhook not processed." });
+  }
+});
+
+router.get("/callback", async (req, res) => {
+  try {
+    const outcome = await service.completeCallback(req.query);
+    if (outcome.result === "pick") {
+      return redirectToSettings(res, { social: "pick", pending: outcome.pendingId });
+    }
+    return redirectToSettings(res, {
+      social: "connected",
+      page: outcome.connection.page_name,
+    });
+  } catch (error) {
+    if ((error.status || 500) >= 500) console.error("[social-inbox] callback:", error?.message);
+    return redirectToSettings(res, { social: "error", message: error.message });
+  }
+});
+
+// ---- authenticated: POS ----------------------------------------------------
+
+router.get(
+  "/status",
+  wrap(async (req, res) => {
+    const data = await service.getStatus(companyIdFromRequest(req));
+    res.json({ success: true, message: "Social inbox status", data });
+  }),
+);
+
+router.get(
+  "/connect-url",
+  wrap(async (req, res) => {
+    const url = service.buildConnectUrl({
+      companyId: companyIdFromRequest(req),
+      userId: userIdFromRequest(req),
+    });
+    res.json({ success: true, message: "Facebook login URL", data: { url } });
+  }),
+);
+
+router.get(
+  "/pending/:id",
+  wrap(async (req, res) => {
+    const data = await service.getPendingPages(companyIdFromRequest(req), req.params.id);
+    res.json({ success: true, message: "Pages available", data });
+  }),
+);
+
+router.post(
+  "/connect-page",
+  wrap(async (req, res) => {
+    const data = await service.connectPendingPage(
+      companyIdFromRequest(req),
+      userIdFromRequest(req),
+      req.body?.pending_id,
+      req.body?.page_id,
+    );
+    res.json({ success: true, message: `Connected ${data.page_name}.`, data });
+  }),
+);
+
+router.post(
+  "/disconnect",
+  wrap(async (req, res) => {
+    const data = await service.disconnect(companyIdFromRequest(req), req.body?.connection_id);
+    res.json({ success: true, message: "Facebook Page disconnected.", data });
+  }),
+);
+
+router.post(
+  "/sync",
+  wrap(async (req, res) => {
+    const data = await service.syncCompany(companyIdFromRequest(req), req.body?.connection_id);
+    res.json({ success: true, message: "Sync finished.", data });
+  }),
+);
+
+router.get(
+  "/conversations",
+  wrap(async (req, res) => {
+    const result = await service.listConversations(companyIdFromRequest(req), req.query);
+    res.json({ success: true, message: "Conversations", ...result });
+  }),
+);
+
+router.get(
+  "/conversations/:id/messages",
+  wrap(async (req, res) => {
+    const result = await service.listMessages(
+      companyIdFromRequest(req),
+      req.params.id,
+      req.query,
+    );
+    res.json({ success: true, message: "Messages", ...result });
+  }),
+);
+
+router.post(
+  "/conversations/:id/reply",
+  wrap(async (req, res) => {
+    const file = req.files?.file || req.files?.image || null;
+    const messages = await service.reply(companyIdFromRequest(req), req.params.id, {
+      text: req.body?.text,
+      imageUrl: req.body?.attachment?.url || req.body?.image_url,
+      file: Array.isArray(file) ? file[0] : file,
+      replyToMid: req.body?.reply_to_mid,
+      userId: userIdFromRequest(req),
+    });
+    res.json({ success: true, message: "Reply sent.", data: { messages } });
+  }),
+);
+
+router.post(
+  "/conversations/:id/read",
+  wrap(async (req, res) => {
+    const data = await service.markRead(companyIdFromRequest(req), req.params.id);
+    res.json({ success: true, message: "Marked as read.", data });
+  }),
+);
+
+module.exports = router;

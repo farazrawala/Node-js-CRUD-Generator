@@ -173,6 +173,7 @@ const userAdminCRUD = adminCrudGenerator(
           { key: "expenses", label: "Expenses" },
           { key: "transactions", label: "Transactions" },
           { key: "whatsapp-messages", label: "WhatsApp Messages" },
+          { key: "social-inbox", label: "Social Inbox" },
           { key: "logs", label: "Logs" },
           { key: "support", label: "Support" },
           { key: "support-tickets", label: "Support Tickets" },

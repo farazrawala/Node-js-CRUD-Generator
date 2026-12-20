@@ -132,6 +132,7 @@ require("./src/models/courier_provider.model");
 require("./src/models/courier_shipment.model");
 require("./src/models/courier_tracking.model");
 require("./src/shopify/models");
+require("./src/socialInbox/models");
 
 const app = express();
 const BASE_PATH = getBasePath();

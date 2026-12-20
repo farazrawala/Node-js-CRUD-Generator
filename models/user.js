@@ -55,6 +55,7 @@ const PERMISSION_MODULE_KEYS = [
   "expenses",
   "transactions",
   "whatsapp-messages",
+  "social-inbox",
   "logs",
   "support",
   "tasks",
