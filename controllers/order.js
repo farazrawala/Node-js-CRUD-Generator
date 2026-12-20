@@ -3749,11 +3749,18 @@ async function maybeQueueSmsOnOrderSave(req, order) {
     }
 
     let phone = order?.phone != null ? String(order.phone).trim() : "";
-    if (!phone && order?.customer_id) {
+    let orderForTemplate = order;
+    const orderName = String(order?.name || order?.customer_name || "").trim();
+    if ((!phone || !orderName) && order?.customer_id) {
       const customer = await User.findById(order.customer_id)
-        .select("phone")
+        .select("name phone")
         .lean();
-      phone = customer?.phone != null ? String(customer.phone).trim() : "";
+      if (!phone) {
+        phone = customer?.phone != null ? String(customer.phone).trim() : "";
+      }
+      if (!orderName && customer?.name) {
+        orderForTemplate = { ...order, name: customer.name };
+      }
     }
 
     if (!phone) {
@@ -3766,7 +3773,7 @@ async function maybeQueueSmsOnOrderSave(req, order) {
 
     const settings = parseSmsLocalSettings(company);
     const integration_name = await resolveIntegrationNameForOrder(order);
-    const message = buildSmsOrderMessage(settings, order, {
+    const message = buildSmsOrderMessage(settings, orderForTemplate, {
       req,
       integration_name,
     });
@@ -3836,11 +3843,18 @@ async function maybeQueueWhatsappOnOrderSave(req, order) {
     }
 
     let phone = order?.phone != null ? String(order.phone).trim() : "";
-    if (!phone && order?.customer_id) {
+    let orderForTemplate = order;
+    const orderName = String(order?.name || order?.customer_name || "").trim();
+    if ((!phone || !orderName) && order?.customer_id) {
       const customer = await User.findById(order.customer_id)
-        .select("phone")
+        .select("name phone")
         .lean();
-      phone = customer?.phone != null ? String(customer.phone).trim() : "";
+      if (!phone) {
+        phone = customer?.phone != null ? String(customer.phone).trim() : "";
+      }
+      if (!orderName && customer?.name) {
+        orderForTemplate = { ...order, name: customer.name };
+      }
     }
 
     if (!phone) {
@@ -3853,7 +3867,7 @@ async function maybeQueueWhatsappOnOrderSave(req, order) {
 
     const settings = parseWhatsappLocalSettings(company);
     const integration_name = await resolveIntegrationNameForOrder(order);
-    const message = buildWhatsappOrderMessage(settings, order, {
+    const message = buildWhatsappOrderMessage(settings, orderForTemplate, {
       req,
       integration_name,
     });

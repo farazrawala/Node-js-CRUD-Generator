@@ -10,6 +10,8 @@
  * }
  */
 
+const { toCamelCaseName } = require("./formatPersonName");
+
 function parseWhatsappLocalSettings(company) {
   const raw =
     company && typeof company === "object" ?
@@ -124,10 +126,11 @@ function buildWhatsappOrderMessage(settings, order, options = {}) {
   ).trim();
 
   const replacements = {
-    name:
-      order?.name != null ? String(order.name)
-      : order?.customer_name != null ? String(order.customer_name)
+    name: toCamelCaseName(
+      order?.name != null ? order.name
+      : order?.customer_name != null ? order.customer_name
       : "",
+    ),
     phone: order?.phone != null ? String(order.phone) : "",
     email: order?.email != null ? String(order.email) : "",
     total_amount:

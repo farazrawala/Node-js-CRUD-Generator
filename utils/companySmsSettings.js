@@ -12,6 +12,8 @@
  * Also accepts `sms_local_settings` and top-level `send_sms_*` fields.
  */
 
+const { toCamelCaseName } = require("./formatPersonName");
+
 function parseJsonObject(raw) {
   if (!raw) return {};
   if (typeof raw === "object") return raw;
@@ -132,24 +134,6 @@ function shouldQueueSmsForOrder(company, order) {
  * @param {object} order
  * @param {{ req?: import("express").Request, baseUrl?: string, integration_name?: string }} [options]
  */
-/** "khawaja ikhlaq" → "Khawaja Ikhlaq" for the SMS {name} placeholder. */
-function toCamelCaseName(value) {
-  return String(value || "")
-    .trim()
-    .split(/(\s+)/)
-    .map((part) => {
-      if (!part || /^\s+$/.test(part)) return part;
-      return part
-        .split("-")
-        .map((word) => {
-          if (!word) return word;
-          return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
-        })
-        .join("-");
-    })
-    .join("");
-}
-
 function buildSmsOrderMessage(settings, order, options = {}) {
   const { buildOrderIntegrationUrl } = require("./orderConfirmUrl");
   const template =
@@ -214,4 +198,5 @@ module.exports = {
   passesSmsAmountGate,
   shouldQueueSmsForOrder,
   buildSmsOrderMessage,
+  toCamelCaseName,
 };
