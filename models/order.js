@@ -99,6 +99,7 @@ const ORDER_TAG_VALUES = [
   "allow_to_open",
   "replacement",
   "payment_received",
+  "ready_to_dispatch",
 ];
 
 /**
