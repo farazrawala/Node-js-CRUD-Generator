@@ -30,6 +30,9 @@ const {
 const courierLogger = require("../utils/courierLogger");
 const { createApplicationLog } = require("../../utils/applicationLogs");
 const { enqueueJob, isQueueEnabled } = require("../../utils/redisQueue");
+const {
+  confirmationTagsToRemoveForTrackingHistory,
+} = require("../../utils/orderTags");
 
 function pickShipmentCourierCompany(shipment) {
   const req = shipment?.api_request;
@@ -1810,10 +1813,15 @@ async function loadPreviousTrackingResponse(shipment, options = {}, err) {
   if (storedHistory.length && storedHistory.length !== previousHistory.length) {
     statusPatch.tracking_history = storedHistory;
   }
-  if (shipment.order_id && Object.keys(statusPatch).length) {
+  const staleHistory = statusPatch.tracking_history || previousHistory;
+  const staleConfirmTags = confirmationTagsToRemoveForTrackingHistory(staleHistory);
+  const staleUpdate = {};
+  if (Object.keys(statusPatch).length) staleUpdate.$set = statusPatch;
+  if (staleConfirmTags.length) staleUpdate.$pullAll = { tags: staleConfirmTags };
+  if (shipment.order_id && Object.keys(staleUpdate).length) {
     await Order.updateOne(
       { _id: shipment.order_id },
-      { $set: statusPatch },
+      staleUpdate,
     ).catch((saveErr) => {
       courierLogger.apiError({
         event: "exact_courier_status_stale_save_failed",
@@ -1945,7 +1953,7 @@ async function persistOrderTracking(shipment, result) {
   try {
     order = await Order.findById(shipment.order_id)
       .select(
-        "order_status company_id deletedAt status courier_tracking_number tracking_status exact_courier_status last_tracking_activity_sync order_no integration_order_id integration_id name email createdAt",
+        "order_status company_id deletedAt status courier_tracking_number tracking_status tracking_history tags exact_courier_status last_tracking_activity_sync order_no integration_order_id integration_id name email createdAt",
       )
       .lean();
   } catch (err) {
@@ -2109,6 +2117,14 @@ async function persistOrderTracking(shipment, result) {
     if (trackingHistory.length) {
       orderUpdateOp.$set.tracking_history = trackingHistory;
     }
+    const historyForConfirmTags = trackingHistory.length
+      ? trackingHistory
+      : Array.isArray(order?.tracking_history)
+        ? order.tracking_history
+        : [];
+    pullTags.push(
+      ...confirmationTagsToRemoveForTrackingHistory(historyForConfirmTags),
+    );
     if (pullTags.length) {
       orderUpdateOp.$pullAll = { tags: [...new Set(pullTags)] };
     }

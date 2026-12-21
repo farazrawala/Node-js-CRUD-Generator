@@ -10,6 +10,21 @@ function dropIncompleteAddressWhenConfirmedByCall(tags) {
   return list.filter((tag) => tag !== "incomplete_address");
 }
 
+const TRACKING_CONFIRMATION_TAGS = [
+  "confirmed_by_call",
+  "confirmed_by_whatsapp",
+];
+
+/**
+ * Once courier tracking_history has at least 2 rows, confirmation tags
+ * are no longer needed on the order.
+ */
+function confirmationTagsToRemoveForTrackingHistory(history) {
+  if (!Array.isArray(history) || history.length < 2) return [];
+  return [...TRACKING_CONFIRMATION_TAGS];
+}
+
 module.exports = {
   dropIncompleteAddressWhenConfirmedByCall,
+  confirmationTagsToRemoveForTrackingHistory,
 };
