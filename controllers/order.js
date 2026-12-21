@@ -7555,6 +7555,436 @@ async function order_delete(req, res) {
 }
 
 /**
+ * Undo `order_delete`: reactivate the order, its lines, and GL rows, then
+ * deduct the stock that delete put back.
+ */
+async function order_restore(req, res) {
+  const orderId = String(req.params?.id || "").trim();
+  if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "Invalid id",
+      details: "id must be a valid order ObjectId",
+      type: "invalid_id",
+    });
+  }
+
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId || !mongoose.Types.ObjectId.isValid(String(companyId))) {
+    return res.status(400).json({
+      success: false,
+      status: 400,
+      error: "company_id is required",
+      details: "Authenticated user must have company_id to restore an order",
+      type: "validation",
+    });
+  }
+
+  const existingOrder = await Order.findOne({
+    _id: orderId,
+    company_id: companyId,
+    deletedAt: { $exists: true, $ne: null },
+  }).lean();
+
+  if (!existingOrder) {
+    return res.status(404).json({
+      success: false,
+      status: 404,
+      error: "Record not found",
+      details: `deleted order with id "${orderId}" not found`,
+      type: "not_found",
+    });
+  }
+
+  const orderNo = String(existingOrder.order_no ?? "").trim();
+  if (orderNo) {
+    const orderNoTaken = await Order.findOne({
+      company_id: companyId,
+      order_no: orderNo,
+      deletedAt: null,
+      _id: { $ne: existingOrder._id },
+    })
+      .select("_id order_no")
+      .lean();
+    if (orderNoTaken) {
+      return res.status(409).json({
+        success: false,
+        status: 409,
+        error: "Order number already in use",
+        message: `Cannot restore ${orderNo}: an active order already uses this number`,
+        details: `Cannot restore ${orderNo}: an active order already uses this number`,
+        type: "conflict",
+      });
+    }
+  }
+
+  const description = String(existingOrder.description ?? "").trim();
+  if (description) {
+    const descriptionTaken = await Order.findOne({
+      company_id: companyId,
+      description,
+      deletedAt: null,
+      _id: { $ne: existingOrder._id },
+    })
+      .select("_id order_no")
+      .lean();
+    if (descriptionTaken) {
+      return res.status(409).json({
+        success: false,
+        status: 409,
+        error: "Order already exists",
+        message: `Cannot restore ${orderNo || orderId}: an active order already uses the same store reference`,
+        details: `Cannot restore ${orderNo || orderId}: an active order already uses the same store reference`,
+        type: "conflict",
+      });
+    }
+  }
+
+  const integrationOrderId = String(
+    existingOrder.integration_order_id ?? "",
+  ).trim();
+  const integrationId = coalesceObjectId(existingOrder.integration_id);
+  if (integrationId && integrationOrderId) {
+    const integrationTaken = await Order.findOne({
+      company_id: companyId,
+      integration_id: integrationId,
+      integration_order_id: integrationOrderId,
+      deletedAt: null,
+      _id: { $ne: existingOrder._id },
+    })
+      .select("_id order_no")
+      .lean();
+    if (integrationTaken) {
+      return res.status(409).json({
+        success: false,
+        status: 409,
+        error: "Order already exists",
+        message: `Cannot restore ${orderNo || orderId}: an active order already uses this store order id`,
+        details: `Cannot restore ${orderNo || orderId}: an active order already uses this store order id`,
+        type: "conflict",
+      });
+    }
+  }
+
+  const transactionNumber = String(
+    existingOrder.transaction_number ?? "",
+  ).trim();
+  const deletedAt = existingOrder.deletedAt;
+  const reversalMovementsPreTxn = await InventoryMovements.find({
+    reference_type: "order",
+    reference_id: existingOrder._id,
+    movement_type: "in",
+    status: "active",
+    reference_name: { $regex: /^Order Delete/ },
+    $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }],
+  })
+    .select("product_id warehouse_id quantity unit_cost")
+    .lean();
+
+  let clientSession = null;
+  let txnError = null;
+  let orderRestoreExecutionMode = null;
+  let restoredOrder = null;
+  const productStockUpdates = [];
+  const restoreSnapshot = {
+    items_restored: 0,
+    gl_rows_restored: 0,
+    reversal_movements_undone: 0,
+  };
+  const userId = req.user?._id;
+
+  const runOrderRestoreBody = async (mongoSession) => {
+    const orderRestoreSet = {
+      deletedAt: null,
+      status: "active",
+    };
+    if (userId) {
+      orderRestoreSet.updated_by = userId;
+    }
+
+    restoredOrder = await Order.findOneAndUpdate(
+      {
+        _id: orderId,
+        company_id: companyId,
+        deletedAt: { $exists: true, $ne: null },
+      },
+      { $set: orderRestoreSet },
+      { new: true, ...orderSessionOpts(mongoSession) },
+    ).lean();
+    if (!restoredOrder) {
+      throw new Error("Order not found or already restored");
+    }
+
+    const itemRestoreSet = {
+      deletedAt: null,
+      status: "active",
+    };
+    if (userId) {
+      itemRestoreSet.updated_by = userId;
+    }
+    const itemFilter = {
+      order_id: orderId,
+      company_id: companyId,
+      deletedAt: deletedAt || { $ne: null },
+    };
+    const itemRestore = await OrderItem.updateMany(
+      itemFilter,
+      { $set: itemRestoreSet },
+      orderSessionOpts(mongoSession),
+    );
+    restoreSnapshot.items_restored = itemRestore.modifiedCount || 0;
+
+    if (transactionNumber) {
+      const glSet = {
+        deletedAt: null,
+        status: "active",
+      };
+      if (userId && mongoose.Types.ObjectId.isValid(String(userId))) {
+        glSet.updated_by = userId;
+      }
+      const glRestore = await Transaction.updateMany(
+        {
+          transaction_number: transactionNumber,
+          status: "inactive",
+          deletedAt: { $ne: null },
+        },
+        { $set: glSet },
+        orderSessionOpts(mongoSession),
+      );
+      restoreSnapshot.gl_rows_restored = glRestore.modifiedCount || 0;
+    }
+
+    const inventoryLogContext = salesWarehouseInventoryLogContext(
+      orderId,
+      orderNo || null,
+    );
+    for (const movement of reversalMovementsPreTxn) {
+      const productIdStr = String(movement.product_id || "").trim();
+      const warehouseIdStr = String(movement.warehouse_id || "").trim();
+      const lineQtyNum = Number(movement.quantity);
+      const unitCost = Number(movement.unit_cost);
+      if (
+        !productIdStr ||
+        !warehouseIdStr ||
+        !Number.isFinite(lineQtyNum) ||
+        lineQtyNum <= 0
+      ) {
+        continue;
+      }
+
+      try {
+        const whChange = await WarehouseInventory.applyQuantityDelta({
+          productId: productIdStr,
+          warehouseId: warehouseIdStr,
+          companyId,
+          qtyDelta: -lineQtyNum,
+          userId,
+          session: mongoSession,
+          req,
+          logContext: inventoryLogContext,
+        });
+        if (whChange) {
+          productStockUpdates.push({
+            ...whChange,
+            source: "warehouse_inventory",
+            qty_delta_reason: "order_restore_outbound",
+          });
+        }
+      } catch (whErr) {
+        const whMsg = String(
+          whErr?.message || "Warehouse inventory restore failed",
+        );
+        throwWithClientErrorPayload({
+          success: false,
+          status: 400,
+          error: "Warehouse inventory restore failed",
+          message: whMsg,
+          details: whMsg,
+          type: "validation",
+          product_id: productIdStr,
+          warehouse_id: warehouseIdStr,
+          qty_restore: lineQtyNum,
+        });
+      }
+
+      await insertOrderReferencedInventoryMovement({
+        req,
+        productIdStr,
+        warehouseIdStr,
+        quantity: lineQtyNum,
+        unitCost: Number.isFinite(unitCost) && unitCost >= 0 ? unitCost : 0,
+        movementType: "out",
+        orderId,
+        orderNo: orderNo || null,
+        companyId,
+        companyIdOid: companyId,
+        mongoSession,
+        referenceName: "Order Restore",
+      });
+
+      await InventoryMovements.updateOne(
+        { _id: movement._id },
+        {
+          $set: {
+            status: "inactive",
+            deletedAt: new Date(),
+            ...(userId ? { updated_by: userId } : {}),
+          },
+        },
+        orderSessionOpts(mongoSession),
+      );
+      restoreSnapshot.reversal_movements_undone += 1;
+
+      const onHandAfter = await sumWarehouseInventoryQtyForProduct(
+        productIdStr,
+        companyId,
+        mongoSession,
+      );
+      const alertResult = await evaluateProductStockAlert({
+        req,
+        productId: productIdStr,
+        companyId,
+        onHand: onHandAfter,
+        pathQty: onHandAfter,
+        session: mongoSession,
+        logUrl: req.originalUrl || req.path || "/api/order/order_restore",
+      });
+      if (!alertResult.success) {
+        if (
+          alertResult.type === "not_found" ||
+          /its status is ["']?inactive["']?/i.test(
+            String(alertResult.message || alertResult.details || ""),
+          )
+        ) {
+          continue;
+        }
+        throwStockAlertFailure(alertResult);
+      }
+    }
+  };
+
+  try {
+    clientSession = await mongoose.startSession();
+    await clientSession.withTransaction(async () => {
+      await runOrderRestoreBody(clientSession);
+    });
+    orderRestoreExecutionMode = "mongodb_transaction_committed";
+  } catch (e) {
+    if (isMongoTransactionUnsupportedError(e)) {
+      if (clientSession) {
+        try {
+          clientSession.endSession();
+        } catch (_) {
+          /* ignore */
+        }
+        clientSession = null;
+      }
+      try {
+        restoredOrder = null;
+        productStockUpdates.length = 0;
+        restoreSnapshot.items_restored = 0;
+        restoreSnapshot.gl_rows_restored = 0;
+        restoreSnapshot.reversal_movements_undone = 0;
+        orderRestoreExecutionMode = "standalone_no_transaction_retry";
+        await runOrderRestoreBody(null);
+      } catch (e2) {
+        txnError = e2;
+        console.error(
+          "[order_restore] non-session retry failed:\n",
+          serializeErrorForLog(e2),
+        );
+      }
+    } else {
+      txnError = e;
+      orderRestoreExecutionMode = "mongodb_transaction_aborted";
+      console.error(
+        "[order_restore] withTransaction failed:\n",
+        serializeErrorForLog(e),
+      );
+    }
+  } finally {
+    if (clientSession) {
+      try {
+        clientSession.endSession();
+      } catch (_) {
+        /* ignore */
+      }
+    }
+  }
+
+  if (txnError) {
+    await logRollbackFailure(req, txnError, {
+      action: "ORDER RESTORE ROLLBACK",
+      tags: ["api", "order", "rollback", "restore"],
+      fallbackUrl: `/api/order/order_restore/${orderId}`,
+      context: {
+        execution_mode: orderRestoreExecutionMode,
+        order_id: orderId,
+        order_no: orderNo || null,
+        transaction_number: transactionNumber,
+        error_message: String(txnError.message || ""),
+      },
+    });
+    const clientPayload = extractClientErrorPayload(txnError);
+    if (clientPayload) {
+      return res.status(Number(clientPayload.status) || 400).json({
+        success: false,
+        message: "Order restore rolled back",
+        ...clientPayload,
+        execution_mode: orderRestoreExecutionMode,
+      });
+    }
+    const msg = String(txnError.message || "");
+    const is400 =
+      msg.includes("Insufficient warehouse inventory") ||
+      msg.includes("Warehouse inventory restore failed") ||
+      msg.includes("Validation failed") ||
+      msg.includes("company_id is required") ||
+      msg.includes("Order not found");
+    return res.status(is400 ? 400 : 500).json({
+      success: false,
+      status: is400 ? 400 : 500,
+      error: "Order restore rolled back",
+      details: txnError.message,
+      execution_mode: orderRestoreExecutionMode,
+    });
+  }
+
+  await createApplicationLog(
+    req,
+    {
+      action: "Order restored",
+      url: req.originalUrl || req.path || "/api/order/order_restore",
+      tags: ["order", "restore", "inventory"],
+      description: {
+        order_id: orderId,
+        order_no: restoredOrder?.order_no ?? orderNo ?? null,
+        transaction_number: transactionNumber,
+        execution_mode: orderRestoreExecutionMode,
+        restore_snapshot: restoreSnapshot,
+        warehouse_inventory_updates: productStockUpdates.length,
+        message: `Order ${restoredOrder?.order_no || orderId} restored; inventory and GL reapplied.`,
+      },
+      reference_id: orderId,
+      reference_type: "order",
+      company_id: companyId,
+    },
+    { silent: true },
+  );
+
+  return res.status(200).json({
+    success: true,
+    status: 200,
+    message: "Order restored successfully",
+    data: restoredOrder,
+    product_stock_updates: productStockUpdates,
+    restore_snapshot: restoreSnapshot,
+    execution_mode: orderRestoreExecutionMode,
+  });
+}
+
+/**
  * Apply warehouse_inventory + inventory_movements for an order_status transition.
  * Only moves stock when stock-effect changes (IN↔OUT).
  *
@@ -11221,6 +11651,7 @@ module.exports = {
   order_validate_address,
   order_merge,
   order_delete,
+  order_restore,
   applyOrderStatusStockTransition,
   applyOrderOutboundLines,
   getOrderByorderItem,

@@ -188,6 +188,7 @@ const {
   order_reset_no_label_print,
   order_validate_address,
   order_delete,
+  order_restore,
   order_merge,
   getOrderByorderItem,
   getSuspectedDuplicateOrders,
@@ -1142,6 +1143,8 @@ router.post("/order/update-address/:id", order_update_address);
 router.post("/order/validate-address", order_validate_address);
 router.post("/order/order_merge", order_merge);
 router.delete("/order/order_delete/:id", order_delete);
+router.post("/order/order_restore/:id", order_restore);
+router.patch("/order/order_restore/:id", order_restore);
 router.get("/order/get-order-by-order-item", getOrderByorderItem);
 router.get("/order/suspected-duplicates", getSuspectedDuplicateOrders);
 router.get("/order/get-online-order-by-order-item", getOnlineOrders);
