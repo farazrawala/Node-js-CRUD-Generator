@@ -7816,6 +7816,9 @@ async function order_restore(req, res) {
           session: mongoSession,
           req,
           logContext: inventoryLogContext,
+          // Restore puts back the outbound that delete reversed. The order
+          // already held this stock, so on-hand may go negative.
+          allowNegative: true,
         });
         if (whChange) {
           productStockUpdates.push({
