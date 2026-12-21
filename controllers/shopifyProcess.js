@@ -110,6 +110,9 @@ const {
   resolveShopifyClientCredentials,
   refreshShopifyAccessToken,
 } = require("../utils/shopifyTokenRefresh");
+const {
+  pairPosLinesToRemoteLines,
+} = require("../utils/shopifyOrderLineRematch");
 
 function toPlainIntegration(integration) {
   if (!integration) return null;
@@ -493,7 +496,9 @@ async function findPosProductForShopifyImport({
     }
   }
 
-  if (sku) {
+  // A known Shopify product/variant id is the identity. SKU can be shared by
+  // different colors, so it must not reuse another product's POS row.
+  if (sku && !shopifyReferenceId) {
     const bySku = await findExistingProductBySku(sku, companyId);
     if (bySku) {
       return bySku;
@@ -505,6 +510,44 @@ async function findPosProductForShopifyImport({
   }
 
   return null;
+}
+
+async function resolveUniqueShopifyImportSku(
+  sku,
+  companyId,
+  shopifyReferenceId,
+  existingProductId = null,
+) {
+  const trimmed = String(sku || "").trim();
+  if (!trimmed) {
+    return trimmed;
+  }
+  const owner = await findExistingProductBySku(trimmed, companyId);
+  if (!owner?._id) {
+    return trimmed;
+  }
+  if (
+    existingProductId &&
+    String(owner._id) === String(existingProductId)
+  ) {
+    return trimmed;
+  }
+
+  const ref = String(shopifyReferenceId || "").trim();
+  const composite = ref.match(/^(\d+):(\d+)$/);
+  const generated = composite
+    ? `shopify-${composite[1]}-var-${composite[2]}`
+    : /^\d+$/.test(ref)
+      ? `shopify-${ref}`
+      : `${trimmed}-${String(owner._id)}`;
+  const generatedOwner = await findExistingProductBySku(generated, companyId);
+  if (
+    !generatedOwner?._id ||
+    (existingProductId && String(generatedOwner._id) === String(existingProductId))
+  ) {
+    return generated;
+  }
+  return `${generated}-${String(owner._id)}`;
 }
 
 async function syncShopifyVariantWarehouseStock({
@@ -1654,6 +1697,13 @@ async function upsertShopifyProductRow({
     name: trimmedName,
   });
 
+  const uniqueSku = await resolveUniqueShopifyImportSku(
+    sku,
+    companyId,
+    shopifyReferenceId,
+    existing?._id,
+  );
+
   const payload = {
     ...buildPosFieldsFromShopify(
       remoteProduct,
@@ -1662,8 +1712,8 @@ async function upsertShopifyProductRow({
       productType,
     ),
     product_name: trimmedName,
-    sku,
-    product_code: sku,
+    sku: uniqueSku,
+    product_code: uniqueSku,
     category_id: categoryField,
   };
 
@@ -3637,6 +3687,100 @@ async function linkExistingShopifyOrderLineProducts(remoteOrder, ctx) {
   }
 }
 
+async function resolveShopifyOrderLinePosProduct(line, ctx) {
+  let product = await resolvePosProductForRemoteLine({
+    integrationId: resolveIntegrationId(ctx?.process),
+    companyId: ctx?.companyId,
+    remoteProductId: line?.product_id,
+    remoteVariantId: line?.variant_id,
+    sku: line?.sku,
+    name: line?.name,
+    store: "shopify",
+  });
+  if (typeof ctx?.resolveMissingLineProduct === "function") {
+    const replacement = await ctx.resolveMissingLineProduct(line, product);
+    if (replacement?._id) product = replacement;
+  }
+  if (!product?._id || isPosVariableProduct(product)) {
+    return null;
+  }
+  return product;
+}
+
+/**
+ * Existing POS orders keep their saved line products on pull/fetch.
+ * Rematch those lines to the Shopify product + variant id so a wrong
+ * SKU match from an earlier import can be corrected.
+ */
+async function rematchExistingShopifyOrderLines(existing, remoteOrder, ctx) {
+  if (!existing?._id) {
+    return { rematched: 0 };
+  }
+
+  const posLines = await OrderItem.find({
+    order_id: existing._id,
+    status: "active",
+    deletedAt: null,
+  }).lean();
+  if (!posLines.length) {
+    return { rematched: 0 };
+  }
+
+  const remoteLines = (
+    Array.isArray(remoteOrder?.line_items) ? remoteOrder.line_items : []
+  ).filter((line) => Number(line?.quantity) > 0);
+
+  const resolvedRemote = [];
+  for (const line of remoteLines) {
+    const product = await resolveShopifyOrderLinePosProduct(line, ctx);
+    resolvedRemote.push({
+      line,
+      product,
+      name: String(line?.name || line?.title || "").trim(),
+      qty: Number(line?.quantity) || 0,
+      price: Number(line?.price) || 0,
+    });
+  }
+
+  const pairs = pairPosLinesToRemoteLines(posLines, resolvedRemote);
+  let rematched = 0;
+  for (const pair of pairs) {
+    const product = pair.remote?.product;
+    if (!product?._id) continue;
+    const nextName = String(
+      pair.remote?.name || product.product_name || pair.pos?.name || "Item",
+    ).trim();
+    const sameProduct = String(pair.pos?.product_id) === String(product._id);
+    const sameName = String(pair.pos?.name || "").trim() === nextName;
+    if (sameProduct && sameName) continue;
+
+    await OrderItem.updateOne(
+      { _id: pair.pos._id },
+      {
+        $set: {
+          product_id: product._id,
+          name: nextName,
+          origin_company_id:
+            coalesceObjectId(product.fetch_from_company_id) ||
+            pair.pos.origin_company_id ||
+            ctx.companyId,
+        },
+      },
+    );
+    rematched += 1;
+  }
+
+  if (rematched > 0) {
+    await invalidateModuleListCaches(ctx.companyId, "order");
+    await invalidateModuleListCaches(ctx.companyId, "order_item");
+    if (ctx.stats) {
+      ctx.stats.lines_rematched = (ctx.stats.lines_rematched || 0) + rematched;
+    }
+  }
+
+  return { rematched };
+}
+
 /**
  * A product created (or matched) while importing an order still needs its
  * Shopify product and variant ids on sync_product. Variable parents keep the
@@ -3935,10 +4079,14 @@ async function ensureShopifyOrderLineVariation(line, resolvedProduct, ctx) {
   const variationName = buildShopifyVariationProductName(parentName, variant);
   const remoteSku = String(variant?.sku || "").trim();
 
-  // Variation already in POS: map it to this variant unless it is already
-  // mapped to another one on this store.
+  // Variation already in POS: match the Shopify product + variant id first.
+  // SKU is not used here because different colors can share one SKU.
   const existing =
-    (remoteSku && (await findExistingProductBySku(remoteSku, companyId))) ||
+    (await findPosProductBySyncReference(
+      resolveIntegrationId(process),
+      companyId,
+      shopifyReferenceId,
+    )) ||
     (await findExistingProductByName(variationName, companyId));
   if (existing?._id) {
     if (isPosVariableProduct(existing)) {
@@ -4267,8 +4415,18 @@ async function importShopifyOrderToPos(remoteOrder, orderCtx) {
       ctx,
     );
     await linkExistingShopifyOrderLineProducts(remoteOrder, ctx);
+    const rematch = await rematchExistingShopifyOrderLines(
+      existing,
+      remoteOrder,
+      ctx,
+    );
     const dateFixed = await syncShopifyOrderPlacedAt(existing, remoteOrder);
-    if (backfill?.backfilled || trackingOrStatusChanged || dateFixed) {
+    if (
+      backfill?.backfilled ||
+      trackingOrStatusChanged ||
+      dateFixed ||
+      rematch?.rematched
+    ) {
       stats.updated = (stats.updated || 0) + 1;
       return;
     }
@@ -4393,8 +4551,13 @@ async function importShopifyOrderToPos(remoteOrder, orderCtx) {
         ctx,
       );
       await linkExistingShopifyOrderLineProducts(remoteOrder, ctx);
+      const rematch = await rematchExistingShopifyOrderLines(
+        raced,
+        remoteOrder,
+        ctx,
+      );
       await syncShopifyOrderPlacedAt(raced, remoteOrder);
-      if (backfill?.backfilled) {
+      if (backfill?.backfilled || rematch?.rematched) {
         stats.updated = (stats.updated || 0) + 1;
         return;
       }

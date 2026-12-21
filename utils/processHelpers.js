@@ -1298,35 +1298,13 @@ async function resolvePosProductForRemoteLine({
     }
   }
 
-  if (sku) {
+  // Shopify lines are identified by product + variant id. SKU is not unique
+  // across colors on some stores, so it must not choose the POS product.
+  if (sku && storeKey !== "shopify") {
     const trimmedSku = String(sku).trim();
     const bySku = await findExistingProductBySku(trimmedSku, company_id);
     if (bySku) {
       return bySku;
-    }
-
-    if (storeKey === "shopify") {
-      const shopifySkuMatch = trimmedSku.match(/^shopify-(\d+)$/i);
-      if (shopifySkuMatch && integration_id) {
-        const extractedId = shopifySkuMatch[1];
-        if (extractedId && extractedId !== productId) {
-          const byExtractedRef = await findPosProductBySyncReference(
-            integration_id,
-            company_id,
-            extractedId,
-          );
-          if (byExtractedRef) {
-            return byExtractedRef;
-          }
-        }
-        const byGeneratedSku = await findExistingProductBySku(
-          trimmedSku,
-          company_id,
-        );
-        if (byGeneratedSku) {
-          return byGeneratedSku;
-        }
-      }
     }
   }
 
