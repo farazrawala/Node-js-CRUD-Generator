@@ -2082,10 +2082,6 @@ async function persistOrderTracking(shipment, result) {
     ) {
       pullTags.push("stock_awaiting", "incomplete_address");
     }
-    // Booked keeps the packed tag. Any later courier update removes it.
-    if (result?.status && result.status !== UNIFIED_STATUSES.BOOKED) {
-      pullTags.push("packed");
-    }
     const trackingForTag = nextTrackingStatus || previousTrackingStatus;
     const exactForTag =
       update.exact_courier_status || order?.exact_courier_status || "";
