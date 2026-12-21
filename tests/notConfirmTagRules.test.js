@@ -4,6 +4,9 @@ const {
   orderMatchesNotConfirmRanges,
   buildNotConfirmRangeClauses,
 } = require("../utils/notConfirmTagRules");
+const {
+  buildNotConfirmedByCallFilter,
+} = require("../controllers/order");
 
 describe("not confirm order-number rules", () => {
   it("drops orders inside a Do not include range", () => {
@@ -29,5 +32,21 @@ describe("not confirm order-number rules", () => {
     ]);
     assert.equal(clauses.length, 1);
     assert.ok(Array.isArray(clauses[0].$nor));
+  });
+});
+
+describe("not confirmed list filter", () => {
+  it("excludes pending orders confirmed by call or WhatsApp", async () => {
+    const filter = await buildNotConfirmedByCallFilter({
+      not_confirmed_by_call: "1",
+    });
+    assert.deepEqual(filter.tags, {
+      $nin: ["confirmed_by_call", "confirmed_by_whatsapp"],
+    });
+    assert.equal(String(filter.order_status), String(/^pending$/i));
+  });
+
+  it("does not apply when the query flag is off", async () => {
+    assert.deepEqual(await buildNotConfirmedByCallFilter({}), {});
   });
 });

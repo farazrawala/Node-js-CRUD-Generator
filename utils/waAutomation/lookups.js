@@ -35,6 +35,7 @@ const ORDER_STATUS_LABELS = {
   in_transit: "In transit",
   on_hold: "On hold",
   cancelled: "Cancelled",
+  cancel_by_customer: "Cancel by customer",
   failed: "Failed",
   processing: "Processing",
   return: "Returned",

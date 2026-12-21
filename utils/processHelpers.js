@@ -1663,6 +1663,7 @@ const POS_ORDER_STATUS_RANK = Object.freeze({
   // so a pull must not move the order back to packed / in_transit / delivered.
   shipment_cancel: 7,
   cancelled: 90,
+  cancel_by_customer: 90,
   failed: 90,
   duplicate: 90,
 });
@@ -2081,7 +2082,7 @@ async function updatePosOrderFromRemote(existing, remoteOrder, store, ctx) {
  */
 function mapPosOrderStatusToShopifyFulfillmentAction(posStatus) {
   const s = String(posStatus || "").trim().toLowerCase();
-  if (s === "cancelled" || s === "duplicate") {
+  if (s === "cancelled" || s === "cancel_by_customer" || s === "duplicate") {
     return "cancel";
   }
   if (s === "return" || s === "return_received") {
@@ -2464,6 +2465,7 @@ function mapPosOrderStatusToWoo(posStatus) {
     delivered: "completed",
     completed: "completed",
     cancelled: "cancelled",
+    cancel_by_customer: "cancelled",
     failed: "failed",
     refunded: "refunded",
     return: "refunded",

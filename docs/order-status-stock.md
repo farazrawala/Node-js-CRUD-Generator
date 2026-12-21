@@ -24,6 +24,7 @@ Allowed values for `order.order_status`, with stock effect:
 | `pending_payment` | Received, payment not started (unpaid) | **out** |
 | `on_hold` | Awaiting payment confirmation (e.g. bank transfer) | **in** |
 | `cancelled` | Cancelled by admin or customer | **in** |
+| `cancel_by_customer` | Cancelled by the customer | **in** |
 | `failed` | Payment failed or declined | **in** |
 | `processing` | Payment received, awaiting fulfillment | **out** |
 | `return` | Return in progress / recorded | **in** |
@@ -39,7 +40,7 @@ Export: `Order.ORDER_STATUS_VALUES` / `require("../models/order").ORDER_STATUS_V
 | Effect | Movement | Enum statuses |
 |--------|----------|---------------|
 | **out** | Deduct stock (`movement_type: "out"`) | `active`, `placed`, `confirmed`, `packed`, `delivered`, `pending_payment`, `processing` |
-| **in** | Hold / restore stock (no sale deduction; restore on cancel etc.) | `duplicate`, `draft`, `pending`, `on_hold`, `cancelled`, `failed`, `return`, `return_received` |
+| **in** | Hold / restore stock (no sale deduction; restore on cancel etc.) | `duplicate`, `draft`, `pending`, `on_hold`, `cancelled`, `cancel_by_customer`, `failed`, `return`, `return_received` |
 
 ```text
 ORDER_STATUS_STOCK.out  → stock deducted
@@ -60,6 +61,7 @@ pending           → in
 pending_payment   → out
 on_hold           → in
 cancelled         → in
+cancel_by_customer → in
 failed            → in
 processing        → out
 return            → in
@@ -118,7 +120,7 @@ Not enforced by Mongoose. Used via `Order.classifyOrderStatus(status)` → `draf
 | `draftLike` | `drafted`, `draft`, `checkout_draft` |
 | `open` | `active`, `placed`, `confirmed`, `pending`, `pending_payment`, `on_hold`, `processing` |
 | `fulfillment` | `packed`, `shipped`, `delivered` |
-| `terminal` | `completed`, `cancelled`, `refunded`, `failed` |
+| `terminal` | `completed`, `cancelled`, `cancel_by_customer`, `refunded`, `failed` |
 
 ---
 

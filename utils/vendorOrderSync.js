@@ -478,7 +478,7 @@ async function backfillVendorOrdersForVendor(vendorCompanyId, userId = null) {
     const orders = await Order.find({
       company_id: otherId,
       deletedAt: null,
-      order_status: { $nin: ["cancelled", "failed", "draft", "drafted"] },
+      order_status: { $nin: ["cancelled", "cancel_by_customer", "failed", "draft", "drafted"] },
     })
       .sort({ createdAt: -1 })
       .limit(40)

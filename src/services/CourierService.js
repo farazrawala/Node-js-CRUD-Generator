@@ -1853,6 +1853,7 @@ const TERMINAL_ORDER_STATUSES = new Set([
   "delivered",
   "return",
   "cancelled",
+  "cancel_by_customer",
   "failed",
 ]);
 

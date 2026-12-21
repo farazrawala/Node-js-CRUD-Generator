@@ -3823,7 +3823,7 @@ function mapPosStatusToDarazAction(posStatus) {
   const key = String(posStatus || "")
     .trim()
     .toLowerCase();
-  if (key === "cancelled" || key === "canceled") return "cancel";
+  if (key === "cancelled" || key === "canceled" || key === "cancel_by_customer") return "cancel";
   if (key === "shipped" || key === "delivered") return "rts";
   if (key === "processing" || key === "packed") return "pack";
   return null;

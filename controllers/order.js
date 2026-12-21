@@ -2362,6 +2362,7 @@ function orderStatusRestoreReferenceName(toStatus) {
     case "pending":
       return "Order Pending";
     case "cancelled":
+    case "cancel_by_customer":
       return "Order Cancel";
     case "failed":
       return "Order Failed";
@@ -3102,7 +3103,8 @@ function buildPaymentNotReceivedFilter(query = {}) {
 }
 
 /**
- * `?not_confirmed_by_call=1`: pending orders that do not have the `confirmed_by_call` tag.
+ * `?not_confirmed_by_call=1`: pending orders that have neither
+ * `confirmed_by_call` nor `confirmed_by_whatsapp`.
  * Saved notconfirm_tag_conditions order-number ranges also limit the list.
  */
 async function buildNotConfirmedByCallFilter(query = {}, companyId) {
@@ -3111,7 +3113,7 @@ async function buildNotConfirmedByCallFilter(query = {}, companyId) {
   );
   if (!on) return {};
   const filter = {
-    tags: { $nin: ["confirmed_by_call"] },
+    tags: { $nin: ["confirmed_by_call", "confirmed_by_whatsapp"] },
     order_status: /^pending$/i,
   };
   const companyObjectId = coalesceObjectId(companyId);
@@ -7694,6 +7696,7 @@ const POS_TO_WEBSITE_STATUS_FALLBACK = Object.freeze({
   delivered: "delivered",
   completed: "completed",
   cancelled: "voided",
+  cancel_by_customer: "voided",
   failed: "failed",
   on_hold: "on-hold",
   return: "refunded",
@@ -11201,6 +11204,7 @@ module.exports = {
   order_update_tags,
   order_update_payment_method,
   dropIncompleteAddressWhenConfirmedByCall,
+  buildNotConfirmedByCallFilter,
   order_sync_critical_tag,
   order_run_critical_tag_rules,
   order_run_confirmed_by_call_rules,

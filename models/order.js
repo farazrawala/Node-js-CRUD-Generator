@@ -70,6 +70,7 @@ const ORDER_STATUS_VALUES = [
   // "pending_payment", // Received, payment not started (unpaid)
   "on_hold", // Awaiting payment confirmation (e.g. bank transfer)
   "cancelled", // Cancelled by admin or customer
+  "cancel_by_customer", // Cancelled by the customer
   "failed", // Payment failed or declined
   "processing", // Payment received, awaiting fulfillment
   "return", // Return in progress / recorded
@@ -127,6 +128,7 @@ const ORDER_STATUS_STOCK = Object.freeze({
     "on_hold",
     "products_skipped",
     "cancelled",
+    "cancel_by_customer",
     "failed",
     "return",
     "return_received",
@@ -215,6 +217,7 @@ const POS_TO_WEBSITE_STATUS = Object.freeze({
   delivered: "delivered",
   completed: "completed",
   cancelled: "voided",
+  cancel_by_customer: "voided",
   failed: "failed",
   on_hold: "on-hold",
   return: "refunded",
@@ -257,7 +260,7 @@ const ORDER_STATUS_GROUPS = {
   /** Physical / digital fulfillment */
   fulfillment: new Set(["packed", "dispatched", "in_transit", "shipped", "delivered"]),
   /** Closed — no further fulfillment; adjust stock/GL rules carefully per value */
-  terminal: new Set(["completed", "cancelled", "refunded", "failed"]),
+  terminal: new Set(["completed", "cancelled", "cancel_by_customer", "refunded", "failed"]),
 };
 
 // Counter schema for auto-increment
@@ -1237,6 +1240,7 @@ const CRITICAL_STATUS_KEYS = new Set([
   "pending",
   "cancelled",
   "canceled",
+  "cancel_by_customer",
   "failed",
 ]);
 
@@ -1309,6 +1313,7 @@ async function softDeleteDuplicateImportedOrders(coll) {
     products_skipped: 15,
     failed: 5,
     cancelled: 0,
+    cancel_by_customer: 0,
     duplicate: 0,
     return: 0,
     return_received: 0,
