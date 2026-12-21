@@ -7245,6 +7245,33 @@ async function findTotalSalesByOrder(req, res) {
  * |    6 | logs                    | insert             | `createApplicationLog` — success |
  * |    7 | logs                    | insert             | `logRollbackFailure` — failure |
  */
+async function writeOrderActivityNote(req, { orderId, companyId, note }) {
+  const text = String(note || "").trim();
+  if (!orderId || !companyId || !text) return;
+  const actorUserId = coalesceObjectId(req.user?._id);
+  const noteDoc = {
+    order_id: orderId,
+    type: "activity",
+    note: text,
+    company_id: companyId,
+    status: "active",
+    deletedAt: null,
+  };
+  if (actorUserId) {
+    noteDoc.created_by = actorUserId;
+    noteDoc.updated_by = actorUserId;
+  }
+  try {
+    await OrderNotes.create(noteDoc);
+  } catch (err) {
+    console.error("order activity note failed:", err?.message || err);
+  }
+}
+
+function orderActivityActor(req) {
+  return String(req.user?.name || req.user?.email || "Admin").trim() || "Admin";
+}
+
 async function order_delete(req, res) {
   const orderId = String(req.params?.id || "").trim();
   if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
@@ -7538,6 +7565,12 @@ async function order_delete(req, res) {
     },
     { silent: true },
   );
+
+  await writeOrderActivityNote(req, {
+    orderId,
+    companyId,
+    note: `Order deleted by ${orderActivityActor(req)}`,
+  });
 
   return res.status(200).json({
     success: true,
@@ -7972,6 +8005,12 @@ async function order_restore(req, res) {
     },
     { silent: true },
   );
+
+  await writeOrderActivityNote(req, {
+    orderId,
+    companyId,
+    note: `Order restored by ${orderActivityActor(req)}`,
+  });
 
   return res.status(200).json({
     success: true,
