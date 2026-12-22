@@ -565,6 +565,7 @@ async function dropInactiveOrDeletedCartLines({
   lines,
   companyId,
   session = null,
+  allowInactive = false,
 } = {}) {
   const companyStr = companyIdString(companyId);
   const refs = (lines || []).map((line) => ({
@@ -598,7 +599,10 @@ async function dropInactiveOrDeletedCartLines({
       product && companyIdString(product.company_id) === companyStr;
     const drop =
       !product ||
-      (sameCompany && productIsInactiveOrDeleted(product));
+      (sameCompany &&
+        (allowInactive ?
+          Boolean(product.deletedAt)
+        : productIsInactiveOrDeleted(product)));
     if (drop) {
       removed.push({
         product_id: ref.id || null,
@@ -1850,6 +1854,8 @@ async function applyOrderLineReplaceInventory({
     lines: newLines,
     companyId: companyIdOid || companyId,
     session: mongoSession,
+    // Invoice edits may keep inactive products on the order.
+    allowInactiveProducts: true,
   });
   const movementWarehouseMap =
     buildOutboundQtyMapFromMovements(oldOutMovements);
@@ -2062,6 +2068,16 @@ async function applyOrderLineReplaceInventory({
       if (
         !newProductIdsForAlert.has(productIdStr) &&
         isStaleProductAlertFailure(alertResult)
+      ) {
+        continue;
+      }
+      // Inactive products kept on an edited invoice: stock alerts only look
+      // up active products, so skip that lookup failure.
+      if (
+        alertResult.type === "not_found" ||
+        /its status is ["']?inactive["']?/i.test(
+          String(alertResult.message || alertResult.details || ""),
+        )
       ) {
         continue;
       }
@@ -4765,15 +4781,18 @@ async function order_update(req, res) {
   const lines = parseOrderLineItems(req.body);
   if (lines.length > 0) {
     try {
+      // Invoice edits may keep inactive products; only deleted ones are dropped.
       const removed = await dropInactiveOrDeletedCartLines({
         lines,
         companyId: req.user?.company_id,
+        allowInactive: true,
       });
       throwIfNoSellableLines(lines, removed);
       if (removed.length) req.removedUnavailableProducts = removed;
       await assertCartProductsBelongToCompany({
         lines,
         companyId: req.user?.company_id,
+        allowInactiveProducts: true,
       });
     } catch (preErr) {
       const p = extractClientErrorPayload(preErr);
