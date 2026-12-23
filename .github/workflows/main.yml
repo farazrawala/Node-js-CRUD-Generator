@@ -60,6 +60,9 @@ jobs:
           server: 104.207.84.166
           username: dev@pos-admin.ordershub.pk
           password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftps
+          port: 21
+          timeout: 120000
           exclude: |
             **/.git*
             **/.git*/**
