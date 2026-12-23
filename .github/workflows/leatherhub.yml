@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    if: false  # TEMP DISABLED (was: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }})
     runs-on: ubuntu-latest
 
     steps:
