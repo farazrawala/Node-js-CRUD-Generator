@@ -13,6 +13,10 @@ RedirectMatch 403 ^/(node_modules|logs|deploy|\.git|\.github)(/|$)
 RewriteEngine On
 RewriteBase /
 
+# Apache/PHP drops Authorization unless it is copied into the environment.
+RewriteCond %{HTTP:Authorization} .
+RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
 # Keep uploaded files on disk
 RewriteRule ^api/uploads/(.+)$ uploads/$1 [L]
 RewriteRule ^uploads/ - [L]

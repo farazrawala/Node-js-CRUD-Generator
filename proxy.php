@@ -8,6 +8,7 @@ $url = $node . $uri;
 
 $method = isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] : 'GET';
 $headers = array();
+$forwardedAuthorization = false;
 
 foreach ($_SERVER as $key => $value) {
     if (strpos($key, 'HTTP_') !== 0) {
@@ -17,7 +18,32 @@ foreach ($_SERVER as $key => $value) {
     if (strtolower($name) === 'host') {
         continue;
     }
+    if (strtolower($name) === 'authorization') {
+        $forwardedAuthorization = true;
+    }
     $headers[] = $name . ': ' . $value;
+}
+
+// Apache/PHP often hides Authorization from HTTP_* unless .htaccess copies it.
+if (!$forwardedAuthorization) {
+    $authorization = '';
+    if (!empty($_SERVER['REDIRECT_HTTP_AUTHORIZATION'])) {
+        $authorization = $_SERVER['REDIRECT_HTTP_AUTHORIZATION'];
+    } elseif (function_exists('getallheaders')) {
+        $requestHeaders = getallheaders();
+        if (is_array($requestHeaders)) {
+            foreach ($requestHeaders as $headerName => $headerValue) {
+                if (strtolower((string) $headerName) === 'authorization') {
+                    $authorization = $headerValue;
+                    break;
+                }
+            }
+        }
+    }
+    $authorization = trim((string) $authorization);
+    if ($authorization !== '') {
+        $headers[] = 'Authorization: ' . $authorization;
+    }
 }
 
 if (!empty($_SERVER['CONTENT_TYPE'])) {
