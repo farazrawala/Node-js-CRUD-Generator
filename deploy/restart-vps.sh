@@ -15,6 +15,8 @@ if [ ! -f .env ]; then
   exit 1
 fi
 
+mkdir -p uploads logs   # excluded from rsync; Apache serves /uploads straight from disk
+
 if [ -f package-lock.json ]; then
   npm ci --omit=dev || { echo "WARNING: npm ci failed - restarting with existing node_modules"; }
 else
