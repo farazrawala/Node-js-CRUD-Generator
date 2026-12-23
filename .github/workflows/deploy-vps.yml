@@ -66,8 +66,12 @@ jobs:
         run: |
           echo "runner IP: $(curl -s https://api.ipify.org)"
           H='${{ secrets.SSH_HOST }}'; P='${{ secrets.SSH_PORT }}'
-          # Lengths only - never print secret values. Expected: host len 14, port len 2.
-          echo "SSH_HOST length: ${#H}, SSH_PORT length: ${#P}"
+          # Never print secret values: compare hashes against the expected ones instead.
+          U='${{ secrets.SSH_USER }}'
+          chk() { [ "$(printf %s "$2" | sha256sum | cut -d' ' -f1)" = "$3" ] && echo "$1: matches expected" || echo "$1: DIFFERS from expected (len ${#2})"; }
+          chk SSH_HOST "$H" 62605e066392ab6eae01148b77c3874426839250612558129a7a16615cc98a5b
+          chk SSH_PORT "$P" 785f3ec7eb32f30b90cd0fcf3657d388b5ff4297f2f9716ff66e9b69c05ddd09
+          chk SSH_USER "$U" 6e7d0c2008b8f6e8cf9dcc5cd2ff7d08f35d1c570e2ebd8795956da1c8f7a6e3
           timeout 10 bash -c "</dev/tcp/$H/$P" && echo "port OPEN" || echo "port NOT reachable"
 
       - name: Sync files to the server
