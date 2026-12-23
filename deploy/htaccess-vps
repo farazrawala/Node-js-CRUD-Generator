@@ -1,0 +1,12 @@
+# Deployed as .htaccess into public_html/domains/pos-admin.ordershub.pk
+# Apache proxies this whole domain to Node (see WHM include: proxy.conf), so these
+# rules are only a safety net in case the proxy is ever missing: never serve source/secrets.
+
+Options -Indexes
+DirectoryIndex disabled
+
+<FilesMatch "^(\.env.*|index\.js|package\.json|package-lock\.json|ecosystem\.config\.js)$">
+  Require all denied
+</FilesMatch>
+
+RedirectMatch 403 ^/(node_modules|logs|deploy|\.git|\.github)(/|$)

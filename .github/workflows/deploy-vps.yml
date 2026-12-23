@@ -1,0 +1,105 @@
+name: Deploy backend (VPS - pos-admin.ordershub.pk)
+
+# Required GitHub repo secrets (Settings -> Secrets and variables -> Actions):
+#   SSH_HOST         VPS IP
+#   SSH_PORT         22
+#   SSH_USER         kaprabazar
+#   SSH_PRIVATE_KEY  full private key (authorized for kaprabazar on the VPS)
+# Optional repo variable:
+#   API_BASE_URL     default https://pos-admin.ordershub.pk
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-vps-backend
+  cancel-in-progress: false
+
+env:
+  APP_DIR: /home/kaprabazar/public_html/domains/pos-admin.ordershub.pk
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Verify production dependencies install (node_modules is built on the server)
+        run: |
+          npm ci --omit=dev
+          NODE_ENV=production node -e "require('./utils/monitoring').initMonitoring(); console.log('monitoring init ok')"
+
+      - name: Bump deploy version
+        id: bump_version
+        run: |
+          DEPLOY_VERSION="$(node deploy/bump-deploy-version.js)"
+          echo "deployVersion=${DEPLOY_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Write deploy build-info
+        run: |
+          SHORT="${GITHUB_SHA:0:7}"
+          cat > deploy/build-info.json <<EOF
+          {
+            "deployVersion": "${{ steps.bump_version.outputs.deployVersion }}",
+            "deployNumber": ${GITHUB_RUN_NUMBER},
+            "gitCommit": "${GITHUB_SHA}",
+            "gitCommitShort": "${SHORT}",
+            "gitBranch": "${GITHUB_REF_NAME}",
+            "deployedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "buildLabel": "v${{ steps.bump_version.outputs.deployVersion }}-${SHORT}",
+            "workflowRunId": "${GITHUB_RUN_ID}"
+          }
+          EOF
+
+      - name: Protective .htaccess for the docroot
+        run: cp deploy/htaccess-vps .htaccess
+
+      - name: Sync files to the server
+        uses: burnett01/rsync-deployments@7.0.1
+        with:
+          switches: >-
+            -avz --delete
+            --exclude=.git --exclude=.github
+            --exclude=node_modules
+            --exclude=.env --exclude=.env.*
+            --exclude=uploads --exclude=logs --exclude=data
+            --exclude=.well-known --exclude=cgi-bin
+            --exclude=deploy/github_actions_key.pem
+          path: ./
+          remote_path: ${{ env.APP_DIR }}/
+          remote_host: ${{ secrets.SSH_HOST }}
+          remote_port: ${{ secrets.SSH_PORT }}
+          remote_user: ${{ secrets.SSH_USER }}
+          remote_key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: npm ci + pm2 restart on the server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script_stop: true
+          command_timeout: 10m
+          script: bash ${{ env.APP_DIR }}/deploy/restart-vps.sh
+
+      - name: Verify new code is running (/health)
+        env:
+          API_BASE: ${{ vars.API_BASE_URL || 'https://pos-admin.ordershub.pk' }}
+        run: |
+          for i in $(seq 1 20); do
+            BODY=$(curl -sS -m 20 "${API_BASE}/health" || true)
+            COMMIT=$(echo "$BODY" | jq -r '.version.gitCommit // empty' 2>/dev/null)
+            echo "[$i] commit=${COMMIT:0:7}"
+            if [ "$COMMIT" = "$GITHUB_SHA" ]; then echo "OK: running ${COMMIT:0:7}"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::/health did not report ${GITHUB_SHA:0:7}. Check 'pm2 logs pos-admin' on the server, and that Apache proxies the domain to Node."
+          exit 1
