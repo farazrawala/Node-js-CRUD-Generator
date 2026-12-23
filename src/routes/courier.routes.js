@@ -27,6 +27,8 @@ router.get("/order/:orderId/tracking", CourierController.getTrackingByOrder);
 
 router.post("/cancel/:orderId", CourierController.cancelShipment);
 router.get("/label/:orderId", CourierController.printLabel);
+/** PostEx: book unbooked CNs and return the load-sheet PDF. */
+router.post("/load-sheet", CourierController.generateLoadSheet);
 
 router.get("/statuses", CourierController.listStatuses);
 router.get("/providers", CourierController.listProviders);

@@ -442,6 +442,31 @@ async function printLabel(req, res) {
 }
 
 /**
+ * POST /courier/load-sheet
+ * Body: { order_ids: string[], pickup_address?: string }
+ * PostEx generate-load-sheet — books unbooked CNs and returns the PDF.
+ */
+async function generateLoadSheet(req, res) {
+  try {
+    const orderIds = req.body?.order_ids || req.body?.orderIds || [];
+    const result = await CourierService.generateLoadSheet(orderIds, {
+      companyId: companyIdFromReq(req),
+      pickupAddress:
+        req.body?.pickup_address ||
+        req.body?.pickupAddress ||
+        "",
+    });
+    return res.status(200).json(result);
+  } catch (err) {
+    await logControllerError(req, err.message, {
+      action: "COURIER LOAD SHEET",
+      tags: ["courier", "load_sheet", "error"],
+    });
+    return sendError(res, err);
+  }
+}
+
+/**
  * GET /courier/statuses
  * Query: courier (optional) — Leopard, TCS, PostEx, …
  * Unique statuses recorded from scans.
@@ -637,6 +662,7 @@ module.exports = {
   submitShipperAdvice,
   cancelShipment,
   printLabel,
+  generateLoadSheet,
   listStatuses,
   listProviders,
   listTypes,

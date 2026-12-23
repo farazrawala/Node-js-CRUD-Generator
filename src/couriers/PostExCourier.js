@@ -804,6 +804,125 @@ class PostExCourier extends BaseCourier {
   }
 
   /**
+   * Generate Load Sheet — books unbooked CNs and returns the load-sheet PDF.
+   * POST /order/v2/generate-load-sheet
+   * @param {{ trackingNumbers: string[], pickupAddress?: string }} opts
+   */
+  async generateLoadSheet({ trackingNumbers = [], pickupAddress = "" } = {}) {
+    const numbers = [
+      ...new Set(
+        (Array.isArray(trackingNumbers) ? trackingNumbers : [])
+          .map((cn) => String(cn || "").trim())
+          .filter(Boolean),
+      ),
+    ];
+    if (!numbers.length) {
+      throw fromProviderMessage("PostEx load sheet needs at least one tracking number", {
+        provider: this.providerName,
+        httpStatus: 400,
+      });
+    }
+
+    const payload = { trackingNumbers: numbers };
+    const pickup = String(pickupAddress || this.config.pickup_address || "").trim();
+    if (pickup) payload.pickupAddress = pickup;
+
+    const url = this.endpoint("order/v2/generate-load-sheet");
+    courierLogger.log("info", "postex_generate_load_sheet", {
+      provider: this.providerName,
+      url,
+      count: numbers.length,
+      trackingNumbers: numbers,
+    });
+
+    const res = await httpRequest(url, {
+      method: "POST",
+      provider: this.providerName,
+      responseType: "buffer",
+      headers: this.authHeaders({
+        Accept: "application/pdf, application/json, */*",
+        "Content-Type": "application/json",
+      }),
+      body: payload,
+    });
+
+    if (res.status >= 400) {
+      let msg = `PostEx load sheet failed (HTTP ${res.status})`;
+      if (Buffer.isBuffer(res.data)) {
+        try {
+          const parsed = JSON.parse(res.data.toString("utf8"));
+          msg = parsed?.statusMessage || parsed?.message || msg;
+        } catch {
+          /* keep default */
+        }
+      } else if (res.data && typeof res.data === "object") {
+        msg = res.data.statusMessage || res.data.message || msg;
+      }
+      throw fromProviderMessage(String(msg), {
+        provider: this.providerName,
+        details: Buffer.isBuffer(res.data)
+          ? {
+              bytes: res.data.length,
+              preview: res.data.toString("utf8").slice(0, 300),
+            }
+          : res.data,
+        httpStatus: res.status,
+      });
+    }
+
+    if (Buffer.isBuffer(res.data)) {
+      const buf = res.data;
+      const head = buf.slice(0, 8).toString("utf8");
+      if (head.startsWith("%PDF")) {
+        return {
+          labelUrl: null,
+          labelBase64: buf.toString("base64"),
+          contentType: "application/pdf",
+          trackingNumbers: numbers,
+          raw: { message: "pdf_binary", bytes: buf.length },
+        };
+      }
+
+      const asText = buf.toString("utf8").trim();
+      let json = null;
+      try {
+        json = JSON.parse(asText);
+      } catch {
+        json = null;
+      }
+      if (json && typeof json === "object") {
+        const fromJson = this._extractLabelPayload(json);
+        if (fromJson) {
+          return { ...fromJson, trackingNumbers: numbers };
+        }
+        throw fromProviderMessage(
+          json.statusMessage || json.message || "PostEx load sheet failed",
+          { provider: this.providerName, details: json },
+        );
+      }
+
+      throw fromProviderMessage("PostEx load sheet response was not a valid PDF", {
+        provider: this.providerName,
+        details: {
+          bytes: buf.length,
+          contentType: res.contentType,
+          preview: asText.slice(0, 300),
+        },
+      });
+    }
+
+    if (res.data && typeof res.data === "object") {
+      const fromJson = this._extractLabelPayload(res.data);
+      if (fromJson) return { ...fromJson, trackingNumbers: numbers };
+    }
+
+    throw fromProviderMessage("PostEx load sheet returned no PDF", {
+      provider: this.providerName,
+      details: res.data,
+    });
+  }
+
+  /**
    * @private
    */
   _extractLabelPayload(json) {

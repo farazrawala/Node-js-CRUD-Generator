@@ -2736,6 +2736,251 @@ async function printLabel(orderId, options = {}) {
   };
 }
 
+function isUnbookedCourierStatus(value) {
+  const s = String(value || "")
+    .toLowerCase()
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return !s || s === "unbooked" || s === "un booked";
+}
+
+function isPostExCourierKey(value) {
+  const key = String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+  return key === "postex" || key === "postexpk";
+}
+
+/**
+ * Generate a PostEx load sheet for unbooked shipments.
+ * PostEx create-order returns a CN with status UnBooked; the load sheet books them.
+ * @param {string[]} orderIds
+ * @param {object} [options]
+ */
+async function generateLoadSheet(orderIds, options = {}) {
+  const ids = [
+    ...new Set(
+      (Array.isArray(orderIds) ? orderIds : [])
+        .map((id) => String(id || "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!ids.length) {
+    throw new CourierError("Select at least one order", {
+      code: "VALIDATION_ERROR",
+      httpStatus: 400,
+    });
+  }
+  if (!options.companyId) {
+    throw new CourierError("Authenticated company context is required", {
+      code: "COMPANY_NOT_FOUND",
+      httpStatus: 401,
+    });
+  }
+
+  const Order = mongoose.model("order");
+  const orders = await Order.find({
+    _id: { $in: ids },
+    company_id: options.companyId,
+    deletedAt: null,
+  })
+    .select(
+      "order_no courier_id courier_tracking_number tracking_status exact_courier_status company_id",
+    )
+    .lean();
+
+  const orderById = new Map(orders.map((row) => [String(row._id), row]));
+  const shipments = await CourierShipment.find({
+    order_id: { $in: ids },
+    company_id: options.companyId,
+    deletedAt: null,
+    tracking_number: { $nin: [null, ""] },
+    shipment_status: {
+      $nin: [UNIFIED_STATUSES.CANCELLED, UNIFIED_STATUSES.FAILED],
+    },
+  })
+    .sort({ created_at: -1 })
+    .lean();
+
+  const shipmentByOrder = new Map();
+  for (const shipment of shipments) {
+    const key = String(shipment.order_id);
+    if (!shipmentByOrder.has(key)) shipmentByOrder.set(key, shipment);
+  }
+
+  const eligible = [];
+  const skipped = [];
+  for (const id of ids) {
+    const order = orderById.get(id);
+    if (!order) {
+      skipped.push({ order_id: id, reason: "Order not found" });
+      continue;
+    }
+    const shipment = shipmentByOrder.get(id);
+    const trackingNumber = String(
+      shipment?.tracking_number || order.courier_tracking_number || "",
+    ).trim();
+    const courierKey = shipment?.courier || "";
+    const statusText =
+      order.exact_courier_status || order.tracking_status || shipment?.status_code || "";
+    if (!trackingNumber) {
+      skipped.push({
+        order_id: id,
+        order_no: order.order_no || null,
+        reason: "No PostEx tracking number",
+      });
+      continue;
+    }
+    if (courierKey && !isPostExCourierKey(courierKey)) {
+      skipped.push({
+        order_id: id,
+        order_no: order.order_no || null,
+        tracking_number: trackingNumber,
+        reason: "Load sheet is only for PostEx",
+      });
+      continue;
+    }
+    if (!isUnbookedCourierStatus(statusText)) {
+      skipped.push({
+        order_id: id,
+        order_no: order.order_no || null,
+        tracking_number: trackingNumber,
+        reason: `Already ${statusText}`,
+      });
+      continue;
+    }
+    eligible.push({
+      order,
+      shipment,
+      trackingNumber,
+      courierId: order.courier_id || null,
+    });
+  }
+
+  if (!eligible.length) {
+    throw new CourierError(
+      skipped[0]?.reason
+        ? `No unbooked PostEx orders to put on a load sheet. ${skipped[0].reason}`
+        : "No unbooked PostEx orders to put on a load sheet",
+      {
+        code: "VALIDATION_ERROR",
+        httpStatus: 400,
+        details: { skipped },
+      },
+    );
+  }
+
+  const courierIds = [
+    ...new Set(
+      eligible
+        .map((row) => String(row.courierId || "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (courierIds.length > 1) {
+    throw new CourierError(
+      "Select PostEx orders from the same courier account to generate one load sheet",
+      { code: "VALIDATION_ERROR", httpStatus: 400 },
+    );
+  }
+
+  const Company = mongoose.model("company");
+  const company = await Company.findById(options.companyId).lean();
+  if (!company) {
+    throw new CourierError("Company not found", {
+      code: "COMPANY_NOT_FOUND",
+      httpStatus: 400,
+    });
+  }
+
+  const { driver, providerKey, config } = await resolveDriver(
+    company,
+    PROVIDERS.POSTEX,
+    courierIds[0] || null,
+  );
+  if (!isPostExCourierKey(providerKey) || typeof driver.generateLoadSheet !== "function") {
+    throw new CourierError("Load sheet is only available for PostEx", {
+      code: "UNSUPPORTED_COURIER",
+      httpStatus: 400,
+    });
+  }
+
+  const trackingNumbers = eligible.map((row) => row.trackingNumber);
+  const pickupAddress = String(
+    options.pickupAddress || config?.pickup_address || "",
+  ).trim();
+  const sheet = await driver.generateLoadSheet({
+    trackingNumbers,
+    pickupAddress,
+  });
+
+  const bookedStatus = "Booked";
+  for (const row of eligible) {
+    const orderId = row.order._id;
+    await Order.updateOne(
+      { _id: orderId },
+      {
+        $set: {
+          tracking_status: bookedStatus,
+          exact_courier_status: bookedStatus,
+          last_tracking_activity_sync: new Date(),
+        },
+      },
+    );
+    if (row.shipment?._id) {
+      await CourierShipment.updateOne(
+        { _id: row.shipment._id },
+        {
+          $set: {
+            shipment_status: UNIFIED_STATUSES.BOOKED,
+            status_code: bookedStatus,
+          },
+        },
+      );
+    }
+    try {
+      await getTracking(String(orderId), { companyId: options.companyId });
+      const refreshed = await Order.findById(orderId)
+        .select("tracking_status exact_courier_status")
+        .lean();
+      if (
+        isUnbookedCourierStatus(
+          refreshed?.exact_courier_status || refreshed?.tracking_status,
+        )
+      ) {
+        await Order.updateOne(
+          { _id: orderId },
+          {
+            $set: {
+              tracking_status: bookedStatus,
+              exact_courier_status: bookedStatus,
+            },
+          },
+        );
+      }
+    } catch (refreshErr) {
+      courierLogger.apiError({
+        event: "postex_load_sheet_tracking_refresh_failed",
+        orderId: String(orderId),
+        error: refreshErr?.message || String(refreshErr),
+      });
+    }
+  }
+
+  return {
+    success: true,
+    courier: providerKey,
+    tracking_numbers: trackingNumbers,
+    order_ids: eligible.map((row) => String(row.order._id)),
+    skipped,
+    label_url: sheet.labelUrl || null,
+    label_base64: sheet.labelBase64 || null,
+    content_type: sheet.contentType || "application/pdf",
+  };
+}
+
 const SHIPMENT_SYNC_TIMEOUT_MS = 45_000;
 
 function withTimeout(promise, ms, message) {
@@ -3189,6 +3434,7 @@ module.exports = {
   submitShipperAdvice,
   cancelShipment,
   printLabel,
+  generateLoadSheet,
   syncOpenShipments,
   findSyncableShipments,
   testCredentials,
