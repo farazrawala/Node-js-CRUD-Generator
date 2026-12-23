@@ -61,6 +61,15 @@ jobs:
       - name: Protective .htaccess for the docroot
         run: cp deploy/htaccess-vps .htaccess
 
+      - name: Debug - what host/port does this repo use? (remove once deploys work)
+        continue-on-error: true
+        run: |
+          echo "runner IP: $(curl -s https://api.ipify.org)"
+          H='${{ secrets.SSH_HOST }}'; P='${{ secrets.SSH_PORT }}'
+          # Lengths only - never print secret values. Expected: host len 14, port len 2.
+          echo "SSH_HOST length: ${#H}, SSH_PORT length: ${#P}"
+          timeout 10 bash -c "</dev/tcp/$H/$P" && echo "port OPEN" || echo "port NOT reachable"
+
       - name: Sync files to the server
         uses: burnett01/rsync-deployments@7.0.1
         with:
