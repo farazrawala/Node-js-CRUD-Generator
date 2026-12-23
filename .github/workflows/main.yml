@@ -78,7 +78,7 @@ jobs:
       - name: Restart pos_admin on server (HTTPS deploy hook)
         id: restart
         env:
-          API_BASE: ${{ vars.API_BASE_URL || 'https://ordershub.pk/pos_admin' }}
+          API_BASE: ${{ vars.API_BASE_URL || 'https://testv3.websitedemolynk.com/pos_admin' }}
           DEPLOY_RESTART_TOKEN: ${{ secrets.DEPLOY_RESTART_TOKEN }}
         run: |
           if [ -z "$DEPLOY_RESTART_TOKEN" ]; then
@@ -101,7 +101,7 @@ jobs:
 
       - name: Verify new code is running (/health)
         env:
-          API_BASE: ${{ vars.API_BASE_URL || 'https://ordershub.pk/pos_admin' }}
+          API_BASE: ${{ vars.API_BASE_URL || 'https://testv3.websitedemolynk.com/pos_admin' }}
           REQUESTED_AT: ${{ steps.restart.outputs.requestedAt }}
         run: |
           # npm ci + pm2 restart usually takes 1–3 minutes.
