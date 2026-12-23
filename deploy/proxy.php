@@ -2,6 +2,16 @@
 // cPanel fallback proxy: Apache -> PHP -> Node on 127.0.0.1:8000
 // Used when RewriteRule [P] is blocked and returns 403.
 
+function posProxySendCorsHeaders() {
+    $origin = isset($_SERVER['HTTP_ORIGIN']) ? trim((string) $_SERVER['HTTP_ORIGIN']) : '';
+    if ($origin === '') {
+        return;
+    }
+    header('Access-Control-Allow-Origin: ' . $origin);
+    header('Access-Control-Allow-Credentials: true');
+    header('Vary: Origin');
+}
+
 $node = 'http://127.0.0.1:8000';
 $uri = isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '/';
 $url = $node . $uri;
@@ -76,6 +86,7 @@ if ($body !== false && $body !== '') {
 $response = curl_exec($ch);
 if ($response === false) {
     http_response_code(502);
+    posProxySendCorsHeaders();
     header('Content-Type: application/json; charset=utf-8');
     echo json_encode(array(
         'ok' => false,
