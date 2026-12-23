@@ -60,8 +60,6 @@ jobs:
           server: 192.249.118.80
           username: pos_admin@testv3.websitedemolynk.com
           password: 'dIGg%psl%hYzOAh2'
-          protocol: ftps
-          port: 21
           timeout: 120000
           exclude: |
             **/.git*
