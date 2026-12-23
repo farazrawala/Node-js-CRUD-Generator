@@ -5,13 +5,27 @@ set -u
 
 APP_DIR="${APP_DIR:-$HOME/public_html/domains/pos-admin.ordershub.pk}"
 APP_NAME="${APP_NAME:-pos-admin}"
-export PATH="/usr/local/bin:/usr/bin:$PATH"
+
+# cPanel EA / alt Node.js, then user-level npm bins
+for v in 22 20 18; do
+  [ -d "/opt/alt/alt-nodejs${v}/root/usr/bin" ] && PATH="/opt/alt/alt-nodejs${v}/root/usr/bin:$PATH"
+  [ -d "/opt/cpanel/ea-nodejs${v}/bin" ] && PATH="/opt/cpanel/ea-nodejs${v}/bin:$PATH"
+done
+export PATH="$HOME/.npm-global/bin:$HOME/bin:/usr/local/bin:/usr/bin:$PATH"
 
 cd "$APP_DIR" || { echo "APP_DIR not found: $APP_DIR"; exit 1; }
 echo "=== $APP_NAME deploy $(date -u +%Y-%m-%dT%H:%M:%SZ) in $APP_DIR ==="
 
+if ! command -v node >/dev/null 2>&1; then
+  echo "ERROR: node is not installed or not on PATH for user $(whoami)."
+  echo "In WHM/cPanel enable Node.js for this account, or install Node 22, then re-run the workflow."
+  exit 1
+fi
+echo "node $(node -v)  npm $(npm -v 2>/dev/null || echo missing)"
+
 if [ ! -f .env ]; then
-  echo "ERROR: $APP_DIR/.env is missing. Create it once on the server (see deploy/README-deploy.txt)."
+  echo "ERROR: $APP_DIR/.env is missing."
+  echo "Create it once in cPanel File Manager (copy deploy/env.vps.example). Deploys never overwrite .env."
   exit 1
 fi
 
@@ -23,12 +37,23 @@ else
   npm install --omit=dev || { echo "WARNING: npm install failed - restarting with existing node_modules"; }
 fi
 
+if ! command -v pm2 >/dev/null 2>&1; then
+  echo "pm2 not found - installing for this user"
+  npm install -g pm2 || npm install pm2
+  export PATH="$APP_DIR/node_modules/.bin:$HOME/.npm-global/bin:$PATH"
+fi
+
+if ! command -v pm2 >/dev/null 2>&1; then
+  echo "ERROR: pm2 is still not available. Run: npm install -g pm2"
+  exit 1
+fi
+
 if pm2 describe "$APP_NAME" >/dev/null 2>&1; then
   pm2 restart "$APP_NAME" --update-env
 else
   pm2 start index.js --name "$APP_NAME" --time
 fi
-pm2 save
+pm2 save || true
 
 sleep 5
 echo "=== pm2 status ==="

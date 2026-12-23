@@ -1,0 +1,156 @@
+name: Deploy backend (VPS - pos-admin.ordershub.pk)
+
+# Required GitHub repo secrets (Settings -> Secrets and variables -> Actions):
+#   SSH_HOST         VPS IP
+#   SSH_PORT         21098  (this VPS does not accept SSH on port 22)
+#   SSH_USER         kaprabazar
+#   SSH_PRIVATE_KEY  full private key (authorized for kaprabazar on the VPS)
+# Optional repo variable:
+#   API_BASE_URL     default https://pos-admin.ordershub.pk
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-vps-backend
+  cancel-in-progress: false
+
+env:
+  APP_DIR: /home/kaprabazar/public_html/domains/pos-admin.ordershub.pk
+  SSH_PORT: "21098"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Verify production dependencies install (node_modules is built on the server)
+        run: |
+          npm ci --omit=dev
+          NODE_ENV=production node -e "require('./utils/monitoring').initMonitoring(); console.log('monitoring init ok')"
+
+      - name: Bump deploy version
+        id: bump_version
+        run: |
+          DEPLOY_VERSION="$(node deploy/bump-deploy-version.js)"
+          echo "deployVersion=${DEPLOY_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Write deploy build-info
+        run: |
+          SHORT="${GITHUB_SHA:0:7}"
+          cat > deploy/build-info.json <<EOF
+          {
+            "deployVersion": "${{ steps.bump_version.outputs.deployVersion }}",
+            "deployNumber": ${GITHUB_RUN_NUMBER},
+            "gitCommit": "${GITHUB_SHA}",
+            "gitCommitShort": "${SHORT}",
+            "gitBranch": "${GITHUB_REF_NAME}",
+            "deployedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "buildLabel": "v${{ steps.bump_version.outputs.deployVersion }}-${SHORT}",
+            "workflowRunId": "${GITHUB_RUN_ID}"
+          }
+          EOF
+
+      - name: Protective .htaccess for the docroot
+        run: cp deploy/htaccess-vps .htaccess
+
+      - name: Check SSH port from GitHub runner
+        run: |
+          H='${{ secrets.SSH_HOST }}'
+          echo "Trying SSH on port ${{ env.SSH_PORT }}..."
+          if timeout 10 bash -c "</dev/tcp/$H/${{ env.SSH_PORT }}"; then
+            echo "SSH port ${{ env.SSH_PORT }} is reachable"
+          else
+            echo "::error::GitHub cannot reach SSH on port ${{ env.SSH_PORT }}."
+            exit 1
+          fi
+
+      - name: Create app directory on the VPS
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ env.SSH_PORT }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script_stop: true
+          command_timeout: 2m
+          script: |
+            set -e
+            mkdir -p "${{ env.APP_DIR }}"
+            echo "APP_DIR ready: ${{ env.APP_DIR }}"
+            command -v node && node -v || echo "WARNING: node not on PATH yet"
+            command -v npm && npm -v || echo "WARNING: npm not on PATH yet"
+            ls -ld "${{ env.APP_DIR }}"
+
+      - name: Sync files to the server
+        uses: burnett01/rsync-deployments@7.0.1
+        with:
+          switches: >-
+            -avz --delete
+            --exclude=.git --exclude=.github
+            --exclude=node_modules
+            --exclude=.env --exclude=.env.*
+            --exclude=uploads --exclude=logs --exclude=data
+            --exclude=.well-known --exclude=cgi-bin
+            --exclude=deploy/github_actions_key.pem
+          path: ./
+          remote_path: ${{ env.APP_DIR }}/
+          remote_host: ${{ secrets.SSH_HOST }}
+          remote_port: ${{ env.SSH_PORT }}
+          remote_user: ${{ secrets.SSH_USER }}
+          remote_key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: npm ci + pm2 restart on the server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ env.SSH_PORT }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script_stop: true
+          command_timeout: 10m
+          script: bash ${{ env.APP_DIR }}/deploy/restart-vps.sh
+
+      - name: Verify new code is running
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ env.SSH_PORT }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script_stop: true
+          command_timeout: 3m
+          script: |
+            set -e
+            for v in 22 20 18; do
+              [ -d "/opt/alt/alt-nodejs${v}/root/usr/bin" ] && PATH="/opt/alt/alt-nodejs${v}/root/usr/bin:$PATH"
+              [ -d "/opt/cpanel/ea-nodejs${v}/bin" ] && PATH="/opt/cpanel/ea-nodejs${v}/bin:$PATH"
+            done
+            export PATH="$HOME/.npm-global/bin:$HOME/bin:/usr/local/bin:/usr/bin:$PATH"
+            APP_DIR="${{ env.APP_DIR }}"
+            EXPECTED="${{ github.sha }}"
+            API_BASE="${{ vars.API_BASE_URL || 'https://pos-admin.ordershub.pk' }}"
+            PORT_VAL="$(grep -E '^PORT=' "$APP_DIR/.env" | tail -1 | cut -d= -f2 | tr -d '\r\"' )"
+            PORT_VAL="${PORT_VAL:-8000}"
+            BODY="$(curl -fsS -m 20 "http://127.0.0.1:${PORT_VAL}/health")"
+            echo "$BODY"
+            COMMIT="$(node -p "JSON.parse(process.argv[1]).version.gitCommit || ''" "$BODY")"
+            if [ "$COMMIT" != "$EXPECTED" ]; then
+              echo "Local /health commit is '${COMMIT:-missing}', expected $EXPECTED"
+              exit 1
+            fi
+            echo "OK: Node is running $EXPECTED on port $PORT_VAL"
+            if curl -fsS -m 20 "${API_BASE}/health" >/dev/null; then
+              echo "OK: public ${API_BASE}/health responded"
+            else
+              echo "WARNING: public ${API_BASE}/health is not reachable yet."
+              echo "Add DNS A record pos-admin.ordershub.pk -> this VPS, and proxy the subdomain to Node."
+            fi

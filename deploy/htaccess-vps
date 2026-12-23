@@ -1,6 +1,7 @@
-# Deployed as .htaccess into public_html/domains/pos-admin.ordershub.pk
-# Apache proxies this whole domain to Node (see WHM include: proxy.conf), so these
-# rules are only a safety net in case the proxy is ever missing: never serve source/secrets.
+# Upload this file as .htaccess into:
+#   public_html/domains/pos-admin.ordershub.pk/.htaccess
+# Domain root deploy. Do NOT use RewriteBase /pos_admin/.
+# Node: 127.0.0.1:8000  (PM2 name: pos-admin)
 
 Options -Indexes
 DirectoryIndex disabled
@@ -10,3 +11,17 @@ DirectoryIndex disabled
 </FilesMatch>
 
 RedirectMatch 403 ^/(node_modules|logs|deploy|\.git|\.github)(/|$)
+
+RewriteEngine On
+RewriteBase /
+
+# Keep uploaded files on disk
+RewriteRule ^api/uploads/(.+)$ uploads/$1 [L]
+RewriteRule ^uploads/ - [L]
+
+# Block direct web access to log files
+RewriteRule ^logs/ - [F,L]
+
+# Send API/admin traffic to Node
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteRule ^(.*)$ http://127.0.0.1:8000/$1 [P,L,QSA]
