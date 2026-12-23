@@ -57,8 +57,8 @@ jobs:
       - name: Sync application files (exclude node_modules — server runs npm ci on restart)
         uses: SamKirkland/FTP-Deploy-Action@4.3.3
         with:
-          server: 104.207.84.166
-          username: dev@pos-admin.ordershub.pk
+          server: 192.249.118.80
+          username: pos_admin@testv3.websitedemolynk.com
           password: ${{ secrets.FTP_PASSWORD }}
           protocol: ftps
           port: 21
