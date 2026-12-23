@@ -1,10 +1,8 @@
-# Upload this file as .htaccess into:
-#   public_html/domains/pos-admin.ordershub.pk/.htaccess
-# Domain root deploy. Do NOT use RewriteBase /pos_admin/.
-# Node: 127.0.0.1:8000  (PM2 name: pos-admin)
+# Domain root deploy for pos-admin.ordershub.pk
+# Apache [P] proxy is blocked on this host (returns 403), so requests go to proxy.php.
 
 Options -Indexes
-DirectoryIndex disabled
+DirectoryIndex proxy.php
 
 <FilesMatch "^(\.env.*|index\.js|package\.json|package-lock\.json|ecosystem\.config\.js)$">
   Require all denied
@@ -22,6 +20,7 @@ RewriteRule ^uploads/ - [L]
 # Block direct web access to log files
 RewriteRule ^logs/ - [F,L]
 
-# Send API/admin traffic to Node
+# Send API/admin traffic to Node through PHP
+RewriteCond %{REQUEST_URI} !^/proxy\.php$
 RewriteCond %{REQUEST_FILENAME} !-f
-RewriteRule ^(.*)$ http://127.0.0.1:8000/$1 [P,L,QSA]
+RewriteRule ^ proxy.php [L,QSA]
