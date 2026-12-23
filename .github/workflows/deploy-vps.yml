@@ -87,7 +87,7 @@ jobs:
             --exclude=deploy/github_actions_key.pem
           path: ./
           remote_path: ${{ env.APP_DIR }}/
-          remote_host: ${{ secrets.SSH_HOST }}
+          remote_host: 104.207.84.166
           remote_port: ${{ secrets.SSH_PORT }}
           remote_user: ${{ secrets.SSH_USER }}
           remote_key: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -95,7 +95,7 @@ jobs:
       - name: npm ci + pm2 restart on the server
         uses: appleboy/ssh-action@v1.2.0
         with:
-          host: ${{ secrets.SSH_HOST }}
+          host: 104.207.84.166
           port: ${{ secrets.SSH_PORT }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
