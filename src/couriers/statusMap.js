@@ -191,11 +191,10 @@ function mapGenericStatus(providerStatus) {
 
 /**
  * Unified courier status → POS `order.order_status` (models/order.js ORDER_STATUS_VALUES).
- * Exception has no POS equivalent and is omitted.
+ * Booked / picked / exception have no POS equivalent and are omitted so adding
+ * tracking does not change POS or website status to packed.
  */
 const COURIER_TO_ORDER_STATUS = Object.freeze({
-  [UNIFIED_STATUSES.BOOKED]: "packed",
-  [UNIFIED_STATUSES.PICKED]: "packed",
   [UNIFIED_STATUSES.IN_TRANSIT]: "in_transit",
   [UNIFIED_STATUSES.ARRIVED]: "in_transit",
   [UNIFIED_STATUSES.OUT_FOR_DELIVERY]: "in_transit",

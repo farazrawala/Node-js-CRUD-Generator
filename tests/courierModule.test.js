@@ -61,9 +61,9 @@ describe("courier status to order_status", () => {
     assert.equal(mapCourierStatusToOrderStatus("Dispatched"), "in_transit");
   });
 
-  it("maps booked/picked to packed", () => {
-    assert.equal(mapCourierStatusToOrderStatus("Booked"), "packed");
-    assert.equal(mapCourierStatusToOrderStatus("Picked up"), "packed");
+  it("does not map booked/picked to packed", () => {
+    assert.equal(mapCourierStatusToOrderStatus("Booked"), null);
+    assert.equal(mapCourierStatusToOrderStatus("Picked up"), null);
   });
 
   it("maps returned and cancelled", () => {

@@ -219,13 +219,14 @@ describe("Shopify remote → POS status (pull/fetch)", () => {
     );
   });
 
-  it("keeps fulfilled booking (no transit shipment_status) as packed", () => {
-    assert.equal(mapShopifyOrderStatus("pending", "fulfilled", null), "packed");
-    assert.equal(mapShopifyOrderStatus("pending", "fulfilled", ""), "packed");
+  it("does not mark fulfilled booking (no transit shipment_status) as packed", () => {
+    assert.equal(mapShopifyOrderStatus("pending", "fulfilled", null), "pending");
+    assert.equal(mapShopifyOrderStatus("pending", "fulfilled", ""), "pending");
     assert.equal(
       mapShopifyOrderStatus("pending", "fulfilled", "confirmed"),
-      "packed",
+      "pending",
     );
+    assert.equal(mapShopifyOrderStatus("paid", "fulfilled", null), "confirmed");
     assert.equal(
       resolveOrderWebsiteStatus(
         {
@@ -241,7 +242,7 @@ describe("Shopify remote → POS status (pull/fetch)", () => {
         },
         "shopify",
       ),
-      "packed",
+      "pending",
     );
   });
 
