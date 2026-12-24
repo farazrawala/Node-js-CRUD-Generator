@@ -58,13 +58,14 @@ function assertConfigured(names = ["META_APP_ID", "META_APP_SECRET", "META_OAUTH
   if (missing.length) throw configError(missing);
 }
 
-function missingConfig() {
+function missingConfig({ appId, appSecret } = {}) {
+  const own = { META_APP_ID: appId, META_APP_SECRET: appSecret };
   return [
     "META_APP_ID",
     "META_APP_SECRET",
     "META_VERIFY_TOKEN",
     "META_OAUTH_REDIRECT_URL",
-  ].filter((name) => !env(name));
+  ].filter((name) => !(name in own ? own[name] || env(name) : env(name)));
 }
 
 module.exports = {

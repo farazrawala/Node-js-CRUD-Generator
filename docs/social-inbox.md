@@ -38,6 +38,10 @@ their Pages work. Real customers need **Advanced Access** for each permission th
 
 ## Environment (backend only)
 
+Each company can enter its own App ID and App Secret on the POS Company page
+(`company.meta_app_id` / `meta_app_secret`, secret encrypted). When both are set they
+are used instead of `META_APP_ID` / `META_APP_SECRET`.
+
 | Variable | Purpose |
 | --- | --- |
 | `META_APP_ID` | App id |

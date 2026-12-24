@@ -539,6 +539,12 @@ const modelSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+// Social inbox: the company's own Meta app. The secret is stored encrypted and never selected by default.
+modelSchema.add({
+  meta_app_id: { type: String, default: "", trim: true },
+  meta_app_secret: { type: String, default: "", select: false },
+});
+
 modelSchema.index(
   { company_id: 1, status: 1 },
   { sparse: true, name: "company_parent_status_1" },
