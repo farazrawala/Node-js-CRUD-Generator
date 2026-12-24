@@ -80,7 +80,6 @@ jobs:
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script_stop: true
           command_timeout: 2m
           script: |
             set -e
@@ -115,7 +114,6 @@ jobs:
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script_stop: true
           command_timeout: 10m
           script: bash ${{ env.APP_DIR }}/deploy/restart-vps.sh
 
@@ -126,31 +124,5 @@ jobs:
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script_stop: true
-          command_timeout: 3m
-          script: |
-            set -e
-            for v in 22 20 18; do
-              [ -d "/opt/alt/alt-nodejs${v}/root/usr/bin" ] && PATH="/opt/alt/alt-nodejs${v}/root/usr/bin:$PATH"
-              [ -d "/opt/cpanel/ea-nodejs${v}/bin" ] && PATH="/opt/cpanel/ea-nodejs${v}/bin:$PATH"
-            done
-            export PATH="$HOME/.npm-global/bin:$HOME/bin:/usr/local/bin:/usr/bin:$PATH"
-            APP_DIR="${{ env.APP_DIR }}"
-            EXPECTED="${{ github.sha }}"
-            API_BASE="${{ vars.API_BASE_URL || 'https://pos-admin.ordershub.pk' }}"
-            PORT_VAL="$(grep -E '^PORT=' "$APP_DIR/.env" | tail -1 | cut -d= -f2 | tr -d '\r\"' )"
-            PORT_VAL="${PORT_VAL:-8000}"
-            BODY="$(curl -fsS -m 20 "http://127.0.0.1:${PORT_VAL}/health")"
-            echo "$BODY"
-            COMMIT="$(node -p "JSON.parse(process.argv[1]).version.gitCommit || ''" "$BODY")"
-            if [ "$COMMIT" != "$EXPECTED" ]; then
-              echo "Local /health commit is '${COMMIT:-missing}', expected $EXPECTED"
-              exit 1
-            fi
-            echo "OK: Node is running $EXPECTED on port $PORT_VAL"
-            if curl -fsS -m 20 "${API_BASE}/health" >/dev/null; then
-              echo "OK: public ${API_BASE}/health responded"
-            else
-              echo "WARNING: public ${API_BASE}/health is not reachable yet."
-              echo "Add DNS A record pos-admin.ordershub.pk -> this VPS, and proxy the subdomain to Node."
-            fi
+          command_timeout: 5m
+          script: APP_DIR=${{ env.APP_DIR }} EXPECTED_COMMIT=${{ github.sha }} API_BASE_URL=${{ vars.API_BASE_URL || 'https://pos-admin.ordershub.pk' }} bash ${{ env.APP_DIR }}/deploy/verify-vps.sh
