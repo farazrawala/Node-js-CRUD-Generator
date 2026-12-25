@@ -729,14 +729,8 @@ async function createShipment(orderId, options = {}) {
     try {
       const courierRef =
         options.courierId || config?._legacy_id || config?._id || null;
-      const OrderModel = mongoose.model("order");
-      const websiteStatus =
-        typeof OrderModel.mapPosOrderStatusToWebsiteStatus === "function"
-          ? OrderModel.mapPosOrderStatusToWebsiteStatus("packed")
-          : "packed";
       const bookedCod = Number(order.codAmount ?? result.codAmount ?? 0);
       const orderUpdate = {
-        order_status: "packed",
         courier_tracking_number: String(result.trackingNumber || ""),
         // Persist the Add tracking "Total amount" (collectable COD) on the order.
         cod_amount_receivable:
@@ -744,12 +738,11 @@ async function createShipment(orderId, options = {}) {
             ? Math.round(bookedCod * 100) / 100
             : 0,
       };
-      if (websiteStatus) {
-        orderUpdate.order_website_status = websiteStatus;
-      }
       if (courierRef) {
         orderUpdate.courier_id = courierRef;
       }
+      // Booking saves tracking only. POS and website status stay as they are
+      // until packing or a later courier scan (in transit, delivered, …).
       // Cancelling the previous shipment put this order's stock back; booking
       // again takes it out, so the two always net to zero.
       try {
@@ -761,18 +754,28 @@ async function createShipment(orderId, options = {}) {
           currentOrder &&
           String(currentOrder.order_status || "").trim() === "shipment_cancel"
         ) {
+          const rebookStatus = "confirmed";
+          const OrderModel = mongoose.model("order");
           const {
             applyOrderStatusStockTransition,
           } = require("../../controllers/order");
           await applyOrderStatusStockTransition({
             order: currentOrder,
-            toStatus: orderUpdate.order_status,
+            toStatus: rebookStatus,
             req: buildSystemReq(
               currentOrder.company_id || order.company_id,
               "/api/courier/shipment",
             ),
             logUrl: "/api/courier/shipment",
           });
+          orderUpdate.order_status = rebookStatus;
+          const websiteStatus =
+            typeof OrderModel.mapPosOrderStatusToWebsiteStatus === "function"
+              ? OrderModel.mapPosOrderStatusToWebsiteStatus(rebookStatus)
+              : "confirmed";
+          if (websiteStatus) {
+            orderUpdate.order_website_status = websiteStatus;
+          }
         }
       } catch (err) {
         courierLogger.apiError({
@@ -802,6 +805,9 @@ async function createShipment(orderId, options = {}) {
           },
         );
       }
+      await mongoose
+        .model("order")
+        .updateOne({ _id: order._id }, { $addToSet: { tags: "ready_to_dispatch" } });
       try {
         const updatedOrder = await mongoose
           .model("order")
@@ -2005,7 +2011,7 @@ async function persistOrderTracking(shipment, result) {
   }
 
   const currentStatus = String(order?.order_status || "").trim();
-  // Keep packed (or whatever booking set) until courier returns a real timed scan.
+  // Keep the current POS status until courier returns a real timed scan.
   const shouldSetOrderStatus = Boolean(
     order &&
       !order.deletedAt &&
@@ -2405,6 +2411,7 @@ async function cancelShipment(orderId, options = {}) {
             tracking_status: "",
             tracking_details: "",
           },
+          $pull: { tags: "ready_to_dispatch" },
         },
       );
     }
@@ -2412,8 +2419,8 @@ async function cancelShipment(orderId, options = {}) {
     /* non-fatal */
   }
 
-  // Booking moved the order to packed / in_transit; with the shipment gone it
-  // moves to shipment_cancel until it is booked again (stock is restored too).
+  // If the order was already packed / in transit, cancelling the shipment
+  // moves it to shipment_cancel until it is booked again (stock is restored too).
   try {
     await revertOrderStatusAfterShipmentCancel(shipment);
   } catch (err) {

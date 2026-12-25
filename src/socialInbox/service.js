@@ -16,6 +16,7 @@ const {
 const { encryptToken, decryptToken } = require("./tokenCrypto");
 const { signState, verifyState } = require("./signatures");
 const graph = require("./graph");
+const { appCredentials } = require("./appCredentials");
 const {
   SocialConnection,
   SocialConversation,
@@ -64,21 +65,36 @@ async function getStatus(companyId) {
   })
     .sort({ connected_at: -1 })
     .lean();
+  const missing = missingConfig(await appCredentials(companyId));
   return {
-    configured: missingConfig().length === 0,
-    missing_config: missingConfig(),
+    configured: missing.length === 0,
+    missing_config: missing,
     connections: rows.map(presentConnection),
   };
 }
 
-function buildConnectUrl({ companyId, userId }) {
-  assertConfigured();
+/** Throws a 503 naming what is missing, else returns the company's app id and secret. */
+async function requireApp(companyId) {
+  assertConfigured(["META_OAUTH_REDIRECT_URL"]);
+  const app = await appCredentials(companyId);
+  if (!app.appId || !app.appSecret) {
+    throw httpError(
+      503,
+      "Add the Meta App ID and App Secret on the Company page.",
+      "social_inbox_not_configured",
+    );
+  }
+  return app;
+}
+
+async function buildConnectUrl({ companyId, userId }) {
+  const app = await requireApp(companyId);
   const state = signState(
     { company_id: String(companyId), user_id: String(userId) },
-    env("META_APP_SECRET"),
+    app.appSecret,
   );
   const url = new URL(`https://www.facebook.com/${graphVersion()}/dialog/oauth`);
-  url.searchParams.set("client_id", env("META_APP_ID"));
+  url.searchParams.set("client_id", app.appId);
   url.searchParams.set("redirect_uri", env("META_OAUTH_REDIRECT_URL"));
   url.searchParams.set("state", state);
   url.searchParams.set("response_type", "code");
@@ -146,17 +162,28 @@ async function savePageConnection({ companyId, userId, facebookUserId, page, tok
  * OAuth callback. Returns { result: "connected", connection } or
  * { result: "pick", pendingId } when the user manages several Pages.
  */
+/** Company named in an unverified state; only used to pick the secret that verifies it. */
+function stateCompanyId(state) {
+  try {
+    const body = String(state || "").split(".")[0];
+    const id = JSON.parse(Buffer.from(body, "base64url").toString("utf8")).company_id;
+    return mongoose.isValidObjectId(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
 async function completeCallback(query) {
-  assertConfigured();
   if (query.error) {
     throw httpError(400, String(query.error_description || "Facebook login was cancelled."));
   }
-  const state = verifyState(query.state, env("META_APP_SECRET"));
+  const app = await requireApp(stateCompanyId(query.state));
+  const state = verifyState(query.state, app.appSecret);
   if (!state) throw httpError(400, "The Facebook login link expired or was changed. Start again.");
   if (!query.code) throw httpError(400, "Facebook did not return an authorization code.");
 
-  const short = await graph.exchangeCode(String(query.code));
-  const long = await graph.exchangeLongLived(short.access_token).catch((error) => {
+  const short = await graph.exchangeCode(String(query.code), app);
+  const long = await graph.exchangeLongLived(short.access_token, app).catch((error) => {
     warn("long-lived exchange", error);
     return short;
   });
@@ -495,7 +522,7 @@ async function handleEvent(connection, platform, ownId, event) {
  * Ingests a verified webhook body. Page events (Messenger) arrive with
  * object "page"; Instagram Direct events arrive with object "instagram".
  */
-async function ingestWebhook(body) {
+async function ingestWebhook(body, isTrusted = async () => true) {
   const object = String(body?.object || "");
   if (object !== "page" && object !== "instagram") return { handled: 0 };
   const platformOf = object === "instagram" ? "instagram" : "messenger";
@@ -508,9 +535,14 @@ async function ingestWebhook(body) {
         ? { instagram_business_account_id: entryId, status: "connected" }
         : { page_id: entryId, status: "connected" },
     ).lean();
-    if (!connections.length) continue;
+    // Only companies whose app secret signed this request may receive it.
+    const trusted = [];
+    for (const connection of connections) {
+      if (await isTrusted(connection.company_id)) trusted.push(connection);
+    }
+    if (!trusted.length) continue;
     for (const event of entry.messaging || []) {
-      for (const connection of connections) {
+      for (const connection of trusted) {
         try {
           await handleEvent(connection, platformOf, entryId, event);
           handled += 1;

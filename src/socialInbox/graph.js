@@ -97,20 +97,20 @@ async function graphGetAll(path, params, { maxPages = 5 } = {}) {
 
 // ---- OAuth ---------------------------------------------------------------
 
-async function exchangeCode(code) {
+async function exchangeCode(code, { appId, appSecret }) {
   return graphGet("oauth/access_token", {
-    client_id: env("META_APP_ID"),
-    client_secret: env("META_APP_SECRET"),
+    client_id: appId,
+    client_secret: appSecret,
     redirect_uri: env("META_OAUTH_REDIRECT_URL"),
     code,
   });
 }
 
-async function exchangeLongLived(shortToken) {
+async function exchangeLongLived(shortToken, { appId, appSecret }) {
   return graphGet("oauth/access_token", {
     grant_type: "fb_exchange_token",
-    client_id: env("META_APP_ID"),
-    client_secret: env("META_APP_SECRET"),
+    client_id: appId,
+    client_secret: appSecret,
     fb_exchange_token: shortToken,
   });
 }

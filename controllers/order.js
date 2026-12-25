@@ -8845,6 +8845,30 @@ async function order_merge(req, res) {
       await recordOrderStatusUpdates(statusUpdateDocs, mongoSession);
     }
 
+    // Notes popup: say which orders were merged, on both sides.
+    const targetNo = targetOrder.order_no || targetId;
+    const sourceNos = sourceIds.map(
+      (id) => orderById.get(id)?.order_no || id,
+    );
+    const noteRows = [
+      {
+        order_id: targetId,
+        note: `Order merged. ${sourceNos.join(", ")} merged into this order.`,
+      },
+      ...sourceIds.map((id) => ({
+        order_id: id,
+        note: `Order merged. Merged into ${targetNo} and marked duplicate.`,
+      })),
+    ].map((row) => ({
+      ...row,
+      type: "notes",
+      company_id: companyId,
+      status: "active",
+      deletedAt: null,
+      ...(actorUserId ? { created_by: actorUserId, updated_by: actorUserId } : {}),
+    }));
+    await OrderNotes.insertMany(noteRows, sessOpts);
+
     for (const oid of orderIdList) {
       await Order.syncHeaderTotalsFromLineItems(oid, sessOpts);
     }

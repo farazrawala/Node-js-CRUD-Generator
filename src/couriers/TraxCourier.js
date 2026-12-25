@@ -99,12 +99,18 @@ class TraxCourier extends BaseCourier {
    */
   providerError(res, fallback) {
     const message = this.extractErrorMessage(res, fallback);
-    return new CourierError(message, {
-      code: /invalid api token|unauthor/i.test(message)
-        ? "AUTH_ERROR"
-        : "PROVIDER_ERROR",
-      httpStatus: /invalid api token|unauthor/i.test(message) ? 401 : 502,
-      details: { response: res?.data },
+    const auth = /invalid api token|unauthor/i.test(message);
+    const upstream = Number(res?.status) || 0;
+    // Cloudflare replaces 502/504 with its own HTML page, so the booking form
+    // never sees Trax's message and shows an internet error instead.
+    const text =
+      upstream >= 500 && !new RegExp(`HTTP ${upstream}`).test(message)
+        ? `${message} (Trax HTTP ${upstream})`
+        : message;
+    return new CourierError(text, {
+      code: auth ? "AUTH_ERROR" : "PROVIDER_ERROR",
+      httpStatus: auth ? 401 : 422,
+      details: { response: res?.data, httpStatus: upstream || null },
     });
   }
 
@@ -115,7 +121,7 @@ class TraxCourier extends BaseCourier {
     return code === 0 || code === "0";
   }
 
-  async request(path, { method = "GET", query, body, timeoutMs } = {}, optsRetried = false) {
+  async request(path, { method = "GET", query, body, timeoutMs, retries } = {}, optsRetried = false) {
     const qs = query
       ? `?${new URLSearchParams(
           Object.fromEntries(
@@ -142,6 +148,7 @@ class TraxCourier extends BaseCourier {
       headers,
       body: payload,
       ...(timeoutMs ? { timeoutMs } : {}),
+      ...(retries != null ? { retries } : {}),
     });
     const message = this.extractErrorMessage(res, "");
     // Live key on the sandbox host (or the reverse) comes back as a bad token.
@@ -153,7 +160,7 @@ class TraxCourier extends BaseCourier {
       this._forceOrigin = /app\.sonic\.pk/i.test(this.baseUrl)
         ? DEFAULT_PROD
         : DEFAULT_SANDBOX;
-      return this.request(path, { method, query, body, timeoutMs }, true);
+      return this.request(path, { method, query, body, timeoutMs, retries }, true);
     }
     return { ...res, url };
   }
@@ -402,7 +409,6 @@ class TraxCourier extends BaseCourier {
       body.orig_tracking_number = orig;
       const comments = this.replacementCommentsText(order);
       if (comments) body.comments = comments.slice(0, 190);
-      return body;
     }
 
     body.charges_mode_id = Number(settings.charges_mode_id || 4);
@@ -416,11 +422,16 @@ class TraxCourier extends BaseCourier {
     const body = await this.buildBookBody(order, { replacement });
     let res = await this.request(
       replacement ? "shipment/replacement/book" : "shipment/book",
-      { method: "POST", body },
+      { method: "POST", body, retries: 0, timeoutMs: 25000 },
     );
     // Older Sonic accounts only expose regular /shipment/book.
     if (replacement && (res.status === 404 || res.status === 405)) {
-      res = await this.request("shipment/book", { method: "POST", body });
+      res = await this.request("shipment/book", {
+        method: "POST",
+        body,
+        retries: 0,
+        timeoutMs: 25000,
+      });
     }
     if (res.status >= 400 || !this.isOk(res.data)) {
       throw this.providerError(

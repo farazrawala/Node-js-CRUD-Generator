@@ -1627,12 +1627,11 @@ function mapShopifyOrderStatus(
     return "delivered";
   }
   if (fulf === "fulfilled" || fulf === "partial") {
-    // Only real courier movement upgrades past packed. Booking pushes a
-    // Shopify fulfillment immediately, which must stay packed until transit.
+    // Booking pushes a Shopify fulfillment immediately. That must not mark
+    // the POS order packed; only real courier movement upgrades status.
     if (ship === "out_for_delivery" || ship === "in_transit") {
       return "in_transit";
     }
-    return "packed";
   }
 
   if (fin === "paid") {
@@ -1746,8 +1745,8 @@ function resolveOrderWebsiteStatus(remoteOrder, store) {
     ) {
       raw = "shipped";
     } else if (fulf === "fulfilled" || fulf === "partial") {
-      // Fulfilled after OMS booking ≠ shipped; wait for a transit shipment_status.
-      raw = "packed";
+      // Fulfilled after OMS booking ≠ packed or shipped; wait for transit.
+      raw = fin === "paid" || fin === "partially_paid" ? "confirmed" : "pending";
     } else if (fin === "paid" || fin === "partially_paid") {
       raw = "confirmed";
     } else {

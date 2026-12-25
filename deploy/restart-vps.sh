@@ -11,7 +11,7 @@ for v in 22 20 18; do
   [ -d "/opt/alt/alt-nodejs${v}/root/usr/bin" ] && PATH="/opt/alt/alt-nodejs${v}/root/usr/bin:$PATH"
   [ -d "/opt/cpanel/ea-nodejs${v}/bin" ] && PATH="/opt/cpanel/ea-nodejs${v}/bin:$PATH"
 done
-export PATH="$HOME/.npm-global/bin:$HOME/bin:/usr/local/bin:/usr/bin:$PATH"
+export PATH="$APP_DIR/node_modules/.bin:$HOME/.npm-global/bin:$HOME/bin:/usr/local/bin:/usr/bin:$PATH"
 
 cd "$APP_DIR" || { echo "APP_DIR not found: $APP_DIR"; exit 1; }
 echo "=== $APP_NAME deploy $(date -u +%Y-%m-%dT%H:%M:%SZ) in $APP_DIR ==="
@@ -55,11 +55,31 @@ else
 fi
 pm2 save || true
 
-sleep 5
 echo "=== pm2 status ==="
 pm2 describe "$APP_NAME" | grep -E 'status|uptime|restarts|script path' || pm2 list
 
-PORT_VAL="$(grep -E '^PORT=' .env | tail -1 | cut -d= -f2 | tr -d '\r\"' )"
-curl -fsS -m 15 "http://127.0.0.1:${PORT_VAL:-8000}/health" >/dev/null \
-  && echo "health: OK" || echo "WARNING: /health not reachable yet (check: pm2 logs $APP_NAME)"
+PORT_VAL="8000"
+PORT_LINE="$(grep -E '^PORT=' .env | tail -1 || true)"
+if [ -n "$PORT_LINE" ]; then
+  PORT_VAL="$(printf '%s' "$PORT_LINE" | cut -d= -f2- | tr -d '\r\"[:space:]')"
+fi
+PORT_VAL="${PORT_VAL:-8000}"
+
+echo "=== waiting for local /health on port $PORT_VAL ==="
+HEALTH_OK=0
+for i in $(seq 1 18); do
+  if curl -fsS -m 10 "http://127.0.0.1:${PORT_VAL}/health" >/dev/null; then
+    echo "health: OK (attempt $i)"
+    HEALTH_OK=1
+    break
+  fi
+  echo "health: not ready yet (attempt $i)"
+  sleep 5
+done
+
+if [ "$HEALTH_OK" != "1" ]; then
+  echo "ERROR: /health did not become ready on port $PORT_VAL"
+  pm2 logs "$APP_NAME" --err --lines 40 --nostream || true
+  exit 1
+fi
 echo "=== deploy complete ==="

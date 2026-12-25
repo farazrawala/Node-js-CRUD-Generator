@@ -11,6 +11,7 @@ const { coalesceObjectId } = require("../../utils/modelHelper");
 const { env, frontendUrl } = require("./config");
 const { verifyWebhookSignature, verifyWebhookHandshake } = require("./signatures");
 const service = require("./service");
+const { anyAppSecret, appCredentials, getAppSettings, saveAppSettings } = require("./appCredentials");
 
 const router = express.Router();
 
@@ -73,15 +74,20 @@ router.get("/webhook", (req, res) => {
 });
 
 router.post("/webhook", async (req, res) => {
-  const secret = env("META_APP_SECRET");
-  if (!secret) {
-    return res.status(503).json({ success: false, message: "META_APP_SECRET is not set." });
-  }
-  if (!verifyWebhookSignature(req.rawBody, req.get("x-hub-signature-256"), secret)) {
-    return res.status(401).json({ success: false, message: "Invalid webhook signature." });
+  const signature = req.get("x-hub-signature-256");
+  const signedBy = (secret) => verifyWebhookSignature(req.rawBody, signature, secret);
+  // Each company may use its own Meta app, so the secret depends on who the event is for.
+  const isTrusted = async (companyId) => signedBy((await appCredentials(companyId)).appSecret);
+  try {
+    if (!(await anyAppSecret(signedBy))) {
+      return res.status(401).json({ success: false, message: "Invalid webhook signature." });
+    }
+  } catch (error) {
+    console.error("[social-inbox] webhook secrets:", error?.message || error);
+    return res.status(500).json({ success: false, message: "Webhook not processed." });
   }
   try {
-    const result = await service.ingestWebhook(req.body);
+    const result = await service.ingestWebhook(req.body, isTrusted);
     return res.status(200).json({ success: true, message: "ok", data: result });
   } catch (error) {
     console.error("[social-inbox] webhook:", error?.message || error);
@@ -116,10 +122,36 @@ router.get(
   }),
 );
 
+function requireAdmin(req) {
+  const roles = [].concat(req.user?.role || []);
+  if (!roles.includes("ADMIN")) throw service.httpError(403, "Only an admin can change the Meta app keys.");
+}
+
+router.get(
+  "/app-settings",
+  wrap(async (req, res) => {
+    requireAdmin(req);
+    const data = await getAppSettings(companyIdFromRequest(req));
+    res.json({ success: true, message: "Meta app settings", data });
+  }),
+);
+
+router.put(
+  "/app-settings",
+  wrap(async (req, res) => {
+    requireAdmin(req);
+    const data = await saveAppSettings(companyIdFromRequest(req), {
+      appId: req.body?.meta_app_id,
+      appSecret: req.body?.meta_app_secret,
+    });
+    res.json({ success: true, message: "Meta app settings saved.", data });
+  }),
+);
+
 router.get(
   "/connect-url",
   wrap(async (req, res) => {
-    const url = service.buildConnectUrl({
+    const url = await service.buildConnectUrl({
       companyId: companyIdFromRequest(req),
       userId: userIdFromRequest(req),
     });
