@@ -221,7 +221,7 @@ const POS_TO_WEBSITE_STATUS = Object.freeze({
   cancel_by_customer: "voided",
   failed: "failed",
   on_hold: "on-hold",
-  return: "refunded",
+  return: "return",
   return_received: "return",
   shipment_cancel: "pending",
   duplicate: "voided",
@@ -397,11 +397,21 @@ const modelSchema = new mongoose.Schema(
       type: String,
       field_name: "Courier Tracking Number",
     },
-    /** How many times a shipping label was printed for this order. */
-    print_times: {
-      type: Number,
-      default: 0,
-      field_name: "Print Times",
+    /** One entry per shipping label print (who, when). Count = array length. */
+    print_history: {
+      type: [
+        {
+          printed_by: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "user",
+            default: null,
+          },
+          printed_at: { type: Date, default: Date.now },
+          _id: false,
+        },
+      ],
+      default: [],
+      field_name: "Print History",
     },
     courier_id: {
       type: mongoose.Schema.Types.ObjectId,

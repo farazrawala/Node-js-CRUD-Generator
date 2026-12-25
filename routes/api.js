@@ -448,7 +448,7 @@ const {
 const supportTicketCtrl = require("../controllers/support_ticket");
 const taskCtrl = require("../controllers/task_management");
 const waAutomationCtrl = require("../controllers/wa_automation");
-const { whitelistMyIp } = require("../controllers/security");
+const { whitelistMyIp, csfQuickAllow } = require("../controllers/security");
 
 // Note: Blog routes are now handled dynamically by registerAllModelRoutes
 // Uncomment these if you need custom routes
@@ -1266,6 +1266,9 @@ router.post("/login/admin", handleAdminLogin);
 
 // Imunify360: admin whitelists the IP they are on (bot-protection blocks API calls)
 router.post("/security/whitelist-my-ip", whitelistMyIp);
+
+// CSF Quick Allow: admin adds an IP to csf.allow (same as WHM → CSF → Quick Allow)
+router.post("/security/quick-allow", csfQuickAllow);
 
 // ─── Support Ticket routes ───────────────────────────────────────────
 router.get("/support-ticket/get-all", supportTicketCtrl.getAll);

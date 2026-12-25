@@ -3,6 +3,7 @@ const {
   normalizePublicIp,
   unblockIp,
 } = require("../utils/imunifyWhitelist");
+const { quickAllowIp } = require("../utils/csfAllow");
 
 function isAdmin(req) {
   const roles = req.user?.role;
@@ -45,4 +46,41 @@ async function whitelistMyIp(req, res) {
   });
 }
 
-module.exports = { whitelistMyIp };
+/**
+ * POST /security/quick-allow — admin adds an IP to CSF Quick Allow (`csf -a`).
+ * Body `{ ip, comment }` targets that address; without `ip`, the request IP is used.
+ */
+async function csfQuickAllow(req, res) {
+  if (!isAdmin(req)) {
+    return res.status(403).json({
+      success: false,
+      message: "Only admins can add IP addresses to CSF Quick Allow.",
+    });
+  }
+
+  const rawTarget = String(req.body?.ip || "").trim();
+  const ip = rawTarget ? normalizePublicIp(rawTarget) : getClientIp(req);
+  if (!ip) {
+    return res.status(422).json({
+      success: false,
+      status: "skipped",
+      ip: rawTarget,
+      message: rawTarget
+        ? "Enter a valid public IP address."
+        : "Could not determine a public IP for this connection.",
+    });
+  }
+
+  const who = req.user?.email || "unknown user";
+  const comment =
+    String(req.body?.comment || "").trim() ||
+    (rawTarget ? `POS Quick Allow by ${who}` : `POS shop - ${who}`);
+  const result = await quickAllowIp(ip, comment);
+  const ok = result.status === "added" || result.status === "already";
+  return res.status(ok ? 200 : result.status === "failed" ? 502 : 422).json({
+    success: ok,
+    ...result,
+  });
+}
+
+module.exports = { whitelistMyIp, csfQuickAllow };

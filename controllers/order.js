@@ -3090,7 +3090,7 @@ function buildRequireTrackingNumberFilter(query = {}) {
 
 /**
  * `?no_label_print=1`: orders that have a courier assigned but no shipping
- * label printed yet (print_times is 0 or missing).
+ * label printed yet (print_history empty; legacy print_times 0 or missing).
  */
 function buildNoLabelPrintFilter(query = {}) {
   const on = ["1", "true", "yes"].includes(
@@ -3099,6 +3099,7 @@ function buildNoLabelPrintFilter(query = {}) {
   if (!on) return {};
   return {
     courier_id: { $exists: true, $ne: null },
+    "print_history.0": { $exists: false },
     print_times: { $in: [0, null] },
   };
 }
@@ -8190,7 +8191,7 @@ const POS_TO_WEBSITE_STATUS_FALLBACK = Object.freeze({
   cancel_by_customer: "voided",
   failed: "failed",
   on_hold: "on-hold",
-  return: "refunded",
+  return: "return",
   return_received: "return",
   shipment_cancel: "pending",
   duplicate: "voided",
@@ -9615,7 +9616,7 @@ async function order_update_address(req, res) {
 
 /**
  * POST /api/order/record-label-print/:id
- * Increments order.print_times by 1.
+ * Appends { printed_by, printed_at } to order.print_history.
  */
 async function order_record_label_print(req, res) {
   const orderId = String(req.params?.id || "").trim();
@@ -9636,14 +9637,22 @@ async function order_record_label_print(req, res) {
     });
   }
 
-  // Native update so the counter is stored even when company_id was saved
-  // as a string, and so a schema path miss cannot drop $inc.
+  // Native update so the entry is stored even when company_id was saved
+  // as a string.
   const id = new mongoose.Types.ObjectId(orderId);
+  const printedBy = coalesceObjectId(req.user?._id);
+  const entry = {
+    printed_by:
+      printedBy && mongoose.Types.ObjectId.isValid(String(printedBy))
+        ? new mongoose.Types.ObjectId(String(printedBy))
+        : null,
+    printed_at: new Date(),
+  };
   const increment = async (companyValue) => {
     const updated = await Order.collection.findOneAndUpdate(
       { _id: id, company_id: companyValue, deletedAt: null },
-      { $inc: { print_times: 1 } },
-      { returnDocument: "after", projection: { print_times: 1 } },
+      { $push: { print_history: entry } },
+      { returnDocument: "after", projection: { print_history: 1 } },
     );
     return updated && updated.value !== undefined ? updated.value : updated;
   };
@@ -9661,14 +9670,15 @@ async function order_record_label_print(req, res) {
   return res.status(200).json({
     success: true,
     status: 200,
-    print_times: Number(doc.print_times) || 0,
+    print_history: Array.isArray(doc.print_history) ? doc.print_history : [],
+    print_count: Array.isArray(doc.print_history) ? doc.print_history.length : 0,
   });
 }
 
 /**
  * POST /api/order/reset-no-label-print
- * Marks every "no label printed" order (courier assigned, print_times 0 or
- * missing) of the company as printed once (print_times = 1).
+ * Marks every "no label printed" order (courier assigned, no print_history)
+ * of the company as printed once by the current user.
  */
 async function order_reset_no_label_print(req, res) {
   const companyId = coalesceObjectId(req.user?.company_id);
@@ -9680,14 +9690,22 @@ async function order_reset_no_label_print(req, res) {
     });
   }
 
-  // $set instead of $inc: $inc fails on null and these are all 0/missing anyway.
+  const resetBy = coalesceObjectId(req.user?._id);
+  const resetEntry = {
+    printed_by:
+      resetBy && mongoose.Types.ObjectId.isValid(String(resetBy))
+        ? new mongoose.Types.ObjectId(String(resetBy))
+        : null,
+    printed_at: new Date(),
+  };
+  // $set (not $push): a null print_history would make $push fail, and these are all empty.
   const result = await Order.collection.updateMany(
     {
       company_id: { $in: [new mongoose.Types.ObjectId(String(companyId)), String(companyId)] },
       deletedAt: null,
       ...buildNoLabelPrintFilter({ no_label_print: "1" }),
     },
-    { $set: { print_times: 1 } },
+    { $set: { print_history: [resetEntry] } },
   );
 
   return res.status(200).json({

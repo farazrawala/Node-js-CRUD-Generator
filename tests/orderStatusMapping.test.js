@@ -35,7 +35,7 @@ const POS_TO_WEBSITE_CASES = [
   ["failed", "failed"],
   ["on_hold", "on-hold"],
   ["products_skipped", "on-hold"],
-  ["return", "refunded"],
+  ["return", "return"],
   ["return_received", "return"],
 ];
 
