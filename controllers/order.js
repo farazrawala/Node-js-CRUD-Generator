@@ -3202,6 +3202,26 @@ function buildOrderTagsFilter(query = {}) {
     ),
   ];
   if (!tags.length) return {};
+  if (tags.includes("incomplete_address")) {
+    // Fixed rule: pending orders with no courier tracking number also count as incomplete address.
+    return {
+      $and: [
+        {
+          $or: [
+            { tags: { $in: tags } },
+            {
+              order_status: /^pending$/i,
+              $or: [
+                { courier_tracking_number: { $exists: false } },
+                { courier_tracking_number: null },
+                { courier_tracking_number: /^\s*$/ },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+  }
   return { tags: { $in: tags } };
 }
 
@@ -3337,7 +3357,6 @@ async function getOrdersWithItems(
         }
       : {}),
     ...(Object.keys(createdAtFilter).length ? { createdAt: createdAtFilter } : {}),
-    ...buildOrderTagsFilter(req.query),
     ...buildStaleTrackingSyncFilter(req.query),
     ...buildRecentTrackingSyncFilter(req.query),
     ...buildRequireTrackingNumberFilter(req.query),
@@ -3345,6 +3364,11 @@ async function getOrdersWithItems(
     ...buildNoLabelPrintFilter(req.query),
     ...buildPaymentNotReceivedFilter(req.query),
   };
+  const { $and: tagClauses, ...tagFilterRest } = buildOrderTagsFilter(req.query);
+  Object.assign(filter, tagFilterRest);
+  if (Array.isArray(tagClauses) && tagClauses.length) {
+    filter.$and = [...(filter.$and || []), ...tagClauses];
+  }
   const notConfirmedByCallFilter = await buildNotConfirmedByCallFilter(
     req.query,
     req.user?.company_id,
