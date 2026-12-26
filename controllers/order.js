@@ -3214,22 +3214,16 @@ function buildOrderTagsFilter(query = {}) {
   ];
   if (!tags.length) return {};
   if (tags.includes("incomplete_address")) {
-    // Fixed rule: only pending orders; tagged ones, plus pending orders with no courier tracking number.
+    // Fixed rule: tagged pending orders, excluding confirmed_by_call / confirmed_by_whatsapp / not_answering.
     return {
       $and: [
         {
           // Both POS and web status must be pending (web status may be empty for POS-only orders).
           order_status: /^pending$/i,
-          $or: [
-            { tags: { $in: tags } },
-            {
-              $or: [
-                { courier_tracking_number: { $exists: false } },
-                { courier_tracking_number: null },
-                { courier_tracking_number: /^\s*$/ },
-              ],
-            },
-          ],
+          tags: {
+            $in: tags,
+            $nin: ["confirmed_by_call", "confirmed_by_whatsapp", "not_answering"],
+          },
         },
         {
           $or: [
