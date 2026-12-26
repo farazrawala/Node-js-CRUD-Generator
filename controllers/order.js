@@ -3123,7 +3123,8 @@ function buildPaymentNotReceivedFilter(query = {}) {
 /**
  * `?not_confirmed_by_call=1`: pending orders without `confirmed_by_call`,
  * `confirmed_by_whatsapp` or `incomplete_address`, leaving out bank-transfer
- * orders until they have `payment_received`.
+ * orders until they have `payment_received`, and orders that already have a
+ * courier tracking number.
  * Saved notconfirm_tag_conditions order-number ranges also limit the list.
  */
 async function buildNotConfirmedByCallFilter(query = {}, companyId) {
@@ -3137,7 +3138,17 @@ async function buildNotConfirmedByCallFilter(query = {}, companyId) {
     order_status: /^pending$/i,
   };
   // Fixed: an incomplete address always keeps the order out of Processing.
-  const clauses = [{ tags: { $ne: "incomplete_address" } }];
+  const clauses = [
+    { tags: { $ne: "incomplete_address" } },
+    // Fixed: only orders that do not have a courier tracking number yet.
+    {
+      $or: [
+        { courier_tracking_number: { $exists: false } },
+        { courier_tracking_number: null },
+        { courier_tracking_number: /^\s*$/ },
+      ],
+    },
+  ];
   const companyObjectId = coalesceObjectId(companyId);
   if (!companyObjectId) {
     filter.$and = clauses;

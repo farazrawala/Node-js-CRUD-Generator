@@ -413,6 +413,23 @@ const modelSchema = new mongoose.Schema(
       default: [],
       field_name: "Print History",
     },
+    /** One entry per payment record (who recorded it, proof image, when). */
+    payment_history: {
+      type: [
+        {
+          payment_by: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "user",
+            default: null,
+          },
+          payment_image: { type: String, default: "" },
+          payment_at: { type: Date, default: Date.now },
+          _id: false,
+        },
+      ],
+      default: [],
+      field_name: "Payment History",
+    },
     courier_id: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "courier",
