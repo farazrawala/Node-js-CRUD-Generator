@@ -3236,6 +3236,22 @@ function buildOrderTagsFilter(query = {}) {
       ],
     };
   }
+  const confirmationTags = ["confirmed_by_email", "confirmed_by_sms", "confirmed_by_whatsapp", "confirmed_by_call"];
+  if (confirmationTags.every((t) => tags.includes(t))) {
+    // OMS Confirmed tile: confirmed orders not yet given a courier tracking number.
+    return {
+      $and: [
+        { tags: { $in: tags } },
+        {
+          $or: [
+            { courier_tracking_number: { $exists: false } },
+            { courier_tracking_number: null },
+            { courier_tracking_number: /^\s*$/ },
+          ],
+        },
+      ],
+    };
+  }
   if (tags.includes("not_answering")) {
     // Fixed rule: only tagged orders whose POS and web status are both pending.
     return {
