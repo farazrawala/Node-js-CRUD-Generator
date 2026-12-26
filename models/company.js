@@ -213,6 +213,82 @@ const modelSchema = new mongoose.Schema(
       default: [],
       field_name: "Critical Tag Conditions",
     },
+    processing_tag_conditions: {
+      type: [
+        new mongoose.Schema(
+          {
+            action: {
+              type: String,
+              enum: ["add", "remove"],
+              default: "add",
+            },
+            field: {
+              type: String,
+              trim: true,
+              default: "",
+            },
+            value: {
+              type: String,
+              default: "",
+            },
+            join: {
+              type: String,
+              enum: ["", "and", "or"],
+              default: "",
+            },
+            groupStart: {
+              type: Boolean,
+              default: false,
+            },
+            groupEnd: {
+              type: Boolean,
+              default: false,
+            },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+      field_name: "Processing Tag Conditions",
+    },
+    incomplete_tag_conditions: {
+      type: [
+        new mongoose.Schema(
+          {
+            action: {
+              type: String,
+              enum: ["add", "remove"],
+              default: "add",
+            },
+            field: {
+              type: String,
+              trim: true,
+              default: "",
+            },
+            value: {
+              type: String,
+              default: "",
+            },
+            join: {
+              type: String,
+              enum: ["", "and", "or"],
+              default: "",
+            },
+            groupStart: {
+              type: Boolean,
+              default: false,
+            },
+            groupEnd: {
+              type: Boolean,
+              default: false,
+            },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+      field_name: "Incomplete Tag Conditions",
+    },
     printer_settings: {
       type: String,
       field_name: "Printer Settings",

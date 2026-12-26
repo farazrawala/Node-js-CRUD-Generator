@@ -360,6 +360,8 @@ const {
   removeCompanyDraftOrder,
   updateCriticalTagConditions,
   updateConfirmedByCallConditions,
+  updateProcessingTagConditions,
+  updateIncompleteTagConditions,
 } = require("../controllers/company");
 const {
   transactionBulkCreate,
@@ -963,6 +965,14 @@ router.patch(
 router.patch(
   "/company/:companyId/notconfirm-tag-conditions",
   updateConfirmedByCallConditions,
+);
+router.patch(
+  "/company/:companyId/processing-tag-conditions",
+  updateProcessingTagConditions,
+);
+router.patch(
+  "/company/:companyId/incomplete-tag-conditions",
+  updateIncompleteTagConditions,
 );
 
 router.post("/company/draft-orders/:companyId", addCompanyDraftOrder);

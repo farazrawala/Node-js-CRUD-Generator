@@ -966,7 +966,7 @@ function cleanTagConditions(conditions) {
     .filter((rule) => rule.field);
 }
 
-async function updateCompanyTagConditions(req, res, field, bodyKeys) {
+async function updateCompanyTagConditions(req, res, field, bodyKeys, alsoSet = {}) {
   try {
     const companyId = coalesceObjectId(req.params.companyId);
     if (!companyId) {
@@ -996,7 +996,7 @@ async function updateCompanyTagConditions(req, res, field, bodyKeys) {
     const cleaned = cleanTagConditions(conditions);
     const company = await Company.findByIdAndUpdate(
       companyId,
-      { $set: { [field]: cleaned } },
+      { $set: { ...alsoSet, [field]: cleaned } },
       { new: true, runValidators: true },
     ).select(field);
 
@@ -1037,7 +1037,35 @@ async function updateConfirmedByCallConditions(req, res) {
   ]);
 }
 
+/**
+ * PATCH /company/:companyId/processing-tag-conditions
+ * Stores processing rules. Kept separate from notconfirm_tag_conditions.
+ */
+async function updateProcessingTagConditions(req, res) {
+  return updateCompanyTagConditions(
+    req,
+    res,
+    "processing_tag_conditions",
+    ["processing_tag_conditions"],
+  );
+}
+
+/**
+ * PATCH /company/:companyId/incomplete-tag-conditions
+ * Stores the manual rules for the Incomplete Address tile.
+ */
+async function updateIncompleteTagConditions(req, res) {
+  return updateCompanyTagConditions(
+    req,
+    res,
+    "incomplete_tag_conditions",
+    ["incomplete_tag_conditions"],
+  );
+}
+
 module.exports = {
+  updateProcessingTagConditions,
+  updateIncompleteTagConditions,
   companyCreate,
   updateCriticalTagConditions,
   updateConfirmedByCallConditions,
