@@ -3242,6 +3242,22 @@ function buildOrderTagsFilter(query = {}) {
       ],
     };
   }
+  if (tags.includes("not_answering")) {
+    // Fixed rule: only tagged orders whose POS and web status are both pending.
+    return {
+      $and: [
+        { tags: { $in: tags }, order_status: /^pending$/i },
+        {
+          $or: [
+            { order_website_status: { $exists: false } },
+            { order_website_status: null },
+            { order_website_status: /^\s*$/ },
+            { order_website_status: /^pending$/i },
+          ],
+        },
+      ],
+    };
+  }
   return { tags: { $in: tags } };
 }
 
