@@ -3203,20 +3203,29 @@ function buildOrderTagsFilter(query = {}) {
   ];
   if (!tags.length) return {};
   if (tags.includes("incomplete_address")) {
-    // Fixed rule: pending orders with no courier tracking number also count as incomplete address.
+    // Fixed rule: only pending orders; tagged ones, plus pending orders with no courier tracking number.
     return {
       $and: [
         {
+          // Both POS and web status must be pending (web status may be empty for POS-only orders).
+          order_status: /^pending$/i,
           $or: [
             { tags: { $in: tags } },
             {
-              order_status: /^pending$/i,
               $or: [
                 { courier_tracking_number: { $exists: false } },
                 { courier_tracking_number: null },
                 { courier_tracking_number: /^\s*$/ },
               ],
             },
+          ],
+        },
+        {
+          $or: [
+            { order_website_status: { $exists: false } },
+            { order_website_status: null },
+            { order_website_status: /^\s*$/ },
+            { order_website_status: /^pending$/i },
           ],
         },
       ],
