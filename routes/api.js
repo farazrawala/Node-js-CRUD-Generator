@@ -363,6 +363,7 @@ const {
   updateConfirmedByCallConditions,
   updateProcessingTagConditions,
   updateIncompleteTagConditions,
+  updateMergeHoldTagConditions,
 } = require("../controllers/company");
 const {
   transactionBulkCreate,
@@ -974,6 +975,10 @@ router.patch(
 router.patch(
   "/company/:companyId/incomplete-tag-conditions",
   updateIncompleteTagConditions,
+);
+router.patch(
+  "/company/:companyId/merge-hold-tag-conditions",
+  updateMergeHoldTagConditions,
 );
 
 router.post("/company/draft-orders/:companyId", addCompanyDraftOrder);

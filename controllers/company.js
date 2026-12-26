@@ -1063,7 +1063,21 @@ async function updateIncompleteTagConditions(req, res) {
   );
 }
 
+/**
+ * PATCH /company/:companyId/merge-hold-tag-conditions
+ * Stores the manual rules for the Merge Hold tile.
+ */
+async function updateMergeHoldTagConditions(req, res) {
+  return updateCompanyTagConditions(
+    req,
+    res,
+    "merge_hold_tag_conditions",
+    ["merge_hold_tag_conditions"],
+  );
+}
+
 module.exports = {
+  updateMergeHoldTagConditions,
   updateProcessingTagConditions,
   updateIncompleteTagConditions,
   companyCreate,
