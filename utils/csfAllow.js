@@ -99,7 +99,10 @@ async function quickAllowIp(ip, comment) {
         };
       }
       fileLogger.error("CSF Quick Allow failed", { ip: cleanIp, detail });
-      return { status: "failed", ip: cleanIp, message: detail.slice(0, 300) };
+      const reason =
+        detail.trim() ||
+        `csf exited with ${error?.code ?? "unknown code"}${error?.signal ? ` (signal ${error.signal})` : ""} and printed nothing — check that Node runs as root and CSF is installed at ${bin}.`;
+      return { status: "failed", ip: cleanIp, message: reason.slice(0, 300) };
     }
 
     if (/already|exists/i.test(stdout)) {
