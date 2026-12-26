@@ -9052,6 +9052,77 @@ async function order_merge(req, res) {
 }
 
 /**
+ * POST /order/payment-proof/:id (multipart, field `payment_image`).
+ * Saves the screenshot under uploads/payment_proofs/<company>/<order>/ and
+ * pushes { payment_by, payment_image, payment_at } onto `payment_history`.
+ */
+async function order_add_payment_proof(req, res) {
+  const orderId = String(req.params?.id || "").trim();
+  if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+    return res.status(400).json({ success: false, status: 400, error: "Invalid id" });
+  }
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId) {
+    return res.status(400).json({ success: false, status: 400, error: "company_id is required" });
+  }
+  let file = req.files?.payment_image;
+  if (Array.isArray(file)) file = file[0];
+  if (!file) {
+    return res.status(400).json({ success: false, status: 400, error: "payment_image file is required" });
+  }
+  const path = require("path");
+  const fs = require("fs");
+  const crypto = require("crypto");
+  const { getPublicAssetBaseUrl } = require("../utils/basePath");
+  const ext = path.extname(file.name || "").toLowerCase();
+  const mime = String(file.mimetype || "").toLowerCase();
+  if (![".jpg", ".jpeg", ".png", ".gif", ".webp"].includes(ext) || (mime && !mime.startsWith("image/"))) {
+    return res.status(400).json({ success: false, status: 400, error: "Only image files (jpg, png, gif, webp) are allowed" });
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    return res.status(400).json({ success: false, status: 400, error: "Image exceeds 10MB" });
+  }
+  try {
+    const order = await Order.findOne({
+      _id: orderId,
+      company_id: companyId,
+      status: "active",
+      deletedAt: null,
+    }).select("_id");
+    if (!order) {
+      return res.status(404).json({ success: false, status: 404, error: "Record not found" });
+    }
+    const projectRoot = path.join(__dirname, "..");
+    const dir = path.join(projectRoot, "uploads", "payment_proofs", String(companyId), orderId);
+    fs.mkdirSync(dir, { recursive: true });
+    const filename = `${Date.now()}_${crypto.randomBytes(12).toString("hex")}${ext}`;
+    const absPath = path.join(dir, filename);
+    await file.mv(absPath);
+    const relativePath = path.relative(projectRoot, absPath).split(path.sep).join("/");
+    const url = `${getPublicAssetBaseUrl(req)}/${relativePath}`;
+    const entry = {
+      payment_by: coalesceObjectId(req.user?._id) || null,
+      payment_image: url,
+      payment_at: new Date(),
+    };
+    const updated = await Order.findByIdAndUpdate(
+      orderId,
+      { $push: { payment_history: entry } },
+      { new: true, projection: { payment_history: 1, order_no: 1 } }
+    ).lean();
+    return res.status(200).json({
+      success: true,
+      status: 200,
+      message: "Payment proof saved",
+      data: { entry, payment_history: updated?.payment_history || [] },
+    });
+  } catch (err) {
+    console.error("order_add_payment_proof error:", err);
+    return res.status(500).json({ success: false, status: 500, error: err?.message || "Could not save payment proof" });
+  }
+}
+
+/**
  * PATCH|POST /api/order/update-tags/:id
  * Body: { tags: string[] } full replace
  * Optional: { add: string[], remove: string[] } merge into current tags
@@ -11833,6 +11904,7 @@ module.exports = {
   order_update,
   order_update_status,
   order_update_tags,
+  order_add_payment_proof,
   order_update_payment_method,
   dropIncompleteAddressWhenConfirmedByCall,
   buildNotConfirmedByCallFilter,

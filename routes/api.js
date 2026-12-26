@@ -172,6 +172,7 @@ const {
   order_update,
   order_update_status,
   order_update_tags,
+  order_add_payment_proof,
   order_update_payment_method,
   order_sync_critical_tag,
   order_run_critical_tag_rules,
@@ -1128,6 +1129,7 @@ router.post("/order/run-confirmed-by-call-rules", order_run_confirmed_by_call_ru
 router.post("/order/run-confirmed-by-call-rules/:id", order_run_confirmed_by_call_rules);
 router.patch("/order/update-tags/:id", order_update_tags);
 router.post("/order/update-tags/:id", order_update_tags);
+router.post("/order/payment-proof/:id", order_add_payment_proof);
 router.patch("/order/update-payment-method/:id", order_update_payment_method);
 router.post("/order/update-payment-method/:id", order_update_payment_method);
 router.post("/order/mark-packed-by-scan", order_mark_packed_by_scan);
