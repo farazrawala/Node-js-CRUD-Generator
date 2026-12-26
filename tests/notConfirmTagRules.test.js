@@ -50,3 +50,27 @@ describe("not confirmed list filter", () => {
     assert.deepEqual(await buildNotConfirmedByCallFilter({}), {});
   });
 });
+
+const { buildNotConfirmConditionQueries } = require("../utils/notConfirmTagRules");
+
+describe("not confirm condition rows", () => {
+  it("hides orders matching an Add tag row (has tag Not Answering)", () => {
+    const { addQuery, removeQuery } = buildNotConfirmConditionQueries([
+      { action: "remove", field: "order_number_range", value: "0-1108" },
+      { action: "add", field: "has_tag", value: "not_answering", join: "or" },
+    ]);
+    assert.equal(removeQuery, null);
+    assert.ok(addQuery.tags.$in[0].test("Not_Answering"));
+  });
+
+  it("respects AND over OR and groups", () => {
+    const { addQuery } = buildNotConfirmConditionQueries([
+      { action: "add", field: "has_tag", value: "a" },
+      { action: "add", field: "has_tag", value: "b", join: "and" },
+      { action: "add", field: "has_tag", value: "c", join: "or" },
+    ]);
+    assert.ok(Array.isArray(addQuery.$or));
+    assert.equal(addQuery.$or.length, 2);
+    assert.ok(Array.isArray(addQuery.$or[0].$and));
+  });
+});

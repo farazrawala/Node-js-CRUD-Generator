@@ -68,6 +68,7 @@ const {
 } = require("../utils/orderTags");
 const {
   buildNotConfirmRangeClauses,
+  buildNotConfirmConditionQueries,
 } = require("../utils/notConfirmTagRules");
 const WhatsappMessage = require("../models/whatsapp_message");
 const SmsMessage = require("../models/sms_message");
@@ -3120,8 +3121,9 @@ function buildPaymentNotReceivedFilter(query = {}) {
 }
 
 /**
- * `?not_confirmed_by_call=1`: pending orders that have neither
- * `confirmed_by_call` nor `confirmed_by_whatsapp`.
+ * `?not_confirmed_by_call=1`: pending orders without `confirmed_by_call`,
+ * `confirmed_by_whatsapp` or `incomplete_address`, leaving out bank-transfer
+ * orders until they have `payment_received`.
  * Saved notconfirm_tag_conditions order-number ranges also limit the list.
  */
 async function buildNotConfirmedByCallFilter(query = {}, companyId) {
@@ -3129,19 +3131,44 @@ async function buildNotConfirmedByCallFilter(query = {}, companyId) {
     String(query?.not_confirmed_by_call || "").trim().toLowerCase(),
   );
   if (!on) return {};
+  const notConfirmedTags = { $nin: ["confirmed_by_call", "confirmed_by_whatsapp"] };
   const filter = {
-    tags: { $nin: ["confirmed_by_call", "confirmed_by_whatsapp"] },
+    tags: notConfirmedTags,
     order_status: /^pending$/i,
   };
+  // Fixed: an incomplete address always keeps the order out of Processing.
+  const clauses = [{ tags: { $ne: "incomplete_address" } }];
   const companyObjectId = coalesceObjectId(companyId);
-  if (!companyObjectId) return filter;
+  if (!companyObjectId) {
+    filter.$and = clauses;
+    return filter;
+  }
   const company = await Company.findById(companyObjectId)
-    .select("notconfirm_tag_conditions")
+    .select("notconfirm_tag_conditions default_bank_transfer")
     .lean();
-  const rangeClauses = buildNotConfirmRangeClauses(
-    company?.notconfirm_tag_conditions,
-  );
-  if (rangeClauses.length) filter.$and = rangeClauses;
+  // Fixed: bank-transfer orders wait for payment_received before they show.
+  const bankTransferId = coalesceObjectId(company?.default_bank_transfer);
+  if (bankTransferId) {
+    clauses.push({
+      $nor: [
+        {
+          payment_method_accounts_id: { $in: [bankTransferId, String(bankTransferId)] },
+          tags: { $ne: "payment_received" },
+        },
+      ],
+    });
+  }
+  const rules = company?.notconfirm_tag_conditions;
+  clauses.push(...buildNotConfirmRangeClauses(rules));
+  const { addQuery, removeQuery } = buildNotConfirmConditionQueries(rules);
+  if (removeQuery) {
+    // "Remove tag" rows: these orders count as not confirmed even with a confirmed tag.
+    delete filter.tags;
+    clauses.push({ $or: [{ tags: notConfirmedTags }, removeQuery] });
+  }
+  // "Add tag" rows: these orders count as confirmed, so keep them out.
+  if (addQuery) clauses.push({ $nor: [addQuery] });
+  filter.$and = clauses;
   return filter;
 }
 
