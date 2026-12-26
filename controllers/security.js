@@ -40,7 +40,9 @@ async function whitelistMyIp(req, res) {
   const comment = rawTarget ? `POS unblock by ${who}` : `POS shop - ${who}`;
   const result = await unblockIp(ip, comment);
   const ok = result.status === "added" || result.status === "already";
-  return res.status(ok ? 200 : result.status === "failed" ? 502 : 422).json({
+  // 500, not 502: Cloudflare replaces origin 502/504 bodies with its own error
+  // page, which hid the real Imunify/CSF message from the POS toast.
+  return res.status(ok ? 200 : result.status === "failed" ? 500 : 422).json({
     success: ok,
     ...result,
   });
@@ -77,7 +79,9 @@ async function csfQuickAllow(req, res) {
     (rawTarget ? `POS Quick Allow by ${who}` : `POS shop - ${who}`);
   const result = await quickAllowIp(ip, comment);
   const ok = result.status === "added" || result.status === "already";
-  return res.status(ok ? 200 : result.status === "failed" ? 502 : 422).json({
+  // 500, not 502: Cloudflare replaces origin 502/504 bodies with its own error
+  // page, which hid the real CSF message from the POS toast.
+  return res.status(ok ? 200 : result.status === "failed" ? 500 : 422).json({
     success: ok,
     ...result,
   });

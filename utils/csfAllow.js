@@ -1,7 +1,8 @@
 /**
  * Add an IP to CSF Quick Allow (`csf -a`), the same action as WHM → CSF → Quick Allow.
  *
- * pos_admin runs under root's pm2, so `csf` can be called directly.
+ * Live PM2 runs as the cPanel user (`kaprabazar`), not root. CSF refuses non-root
+ * callers, so this helper retries with `sudo -n` when the direct call is denied.
  * Where CSF is not installed (local Windows/dev) every call resolves as "skipped".
  */
 const { execFile } = require("child_process");
@@ -23,12 +24,22 @@ const CSF_CANDIDATES = [
 let resolvedBin = null;
 let csfMissing = false;
 
+function csfEnv() {
+  const extra = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  const current = process.env.PATH || process.env.Path || "";
+  const sep = process.platform === "win32" ? ";" : ":";
+  return {
+    ...process.env,
+    PATH: current ? `${extra}${sep}${current}` : extra,
+  };
+}
+
 function runCsf(bin, args) {
   return new Promise((resolve) => {
     execFile(
       bin,
       args,
-      { timeout: CSF_TIMEOUT_MS, windowsHide: true },
+      { timeout: CSF_TIMEOUT_MS, windowsHide: true, env: csfEnv() },
       (error, stdout, stderr) => {
         resolve({
           error,
@@ -52,6 +63,51 @@ function binLooksPresent(bin) {
   } catch {
     return false;
   }
+}
+
+function absoluteCsfBin(bin) {
+  if (bin.includes("/") || bin.includes("\\")) return bin;
+  if (fs.existsSync("/usr/sbin/csf")) return "/usr/sbin/csf";
+  if (fs.existsSync("/usr/bin/csf")) return "/usr/bin/csf";
+  return "/usr/sbin/csf";
+}
+
+function looksLikePrivilegeError(error, detail) {
+  if (!error) return false;
+  if (error.code === "EACCES" || error.code === "EPERM") return true;
+  return /must be root|need to be root|permission denied|operation not permitted|access denied|not permitted/i.test(
+    String(detail || ""),
+  );
+}
+
+async function runCsfMaybeSudo(bin, args) {
+  const first = await runCsf(bin, args);
+  if (!first.error || first.error.code === "ENOENT") return first;
+
+  const detail = first.stderr || first.stdout || first.error?.message || "";
+  if (process.platform === "win32" || !looksLikePrivilegeError(first.error, detail)) {
+    return first;
+  }
+
+  const sudoBin = absoluteCsfBin(bin);
+  const sudo = await runCsf("sudo", ["-n", sudoBin, ...args]);
+  if (sudo.error?.code === "ENOENT") return first;
+
+  if (sudo.error) {
+    const sudoDetail = sudo.stderr || sudo.stdout || sudo.error?.message || "";
+    fileLogger.error("CSF Quick Allow sudo retry failed", {
+      bin: sudoBin,
+      detail: sudoDetail,
+    });
+    return {
+      error: sudo.error,
+      stdout: sudo.stdout,
+      stderr:
+        sudoDetail ||
+        `CSF needs root. The API is not running as root, and passwordless sudo for ${sudoBin} is not available.`,
+    };
+  }
+  return sudo;
 }
 
 /**
@@ -81,7 +137,7 @@ async function quickAllowIp(ip, comment) {
 
   for (const bin of bins) {
     if (!binLooksPresent(bin)) continue;
-    const { error, stdout, stderr } = await runCsf(bin, args);
+    const { error, stdout, stderr } = await runCsfMaybeSudo(bin, args);
     if (error?.code === "ENOENT") {
       lastMissing = error;
       continue;
@@ -101,7 +157,7 @@ async function quickAllowIp(ip, comment) {
       fileLogger.error("CSF Quick Allow failed", { ip: cleanIp, detail });
       const reason =
         detail.trim() ||
-        `csf exited with ${error?.code ?? "unknown code"}${error?.signal ? ` (signal ${error.signal})` : ""} and printed nothing — check that Node runs as root and CSF is installed at ${bin}.`;
+        `csf exited with ${error?.code ?? "unknown code"}${error?.signal ? ` (signal ${error.signal})` : ""} and printed nothing — the API user needs root or passwordless sudo for ${absoluteCsfBin(bin)}.`;
       return { status: "failed", ip: cleanIp, message: reason.slice(0, 300) };
     }
 

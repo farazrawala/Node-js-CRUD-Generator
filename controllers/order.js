@@ -3482,8 +3482,35 @@ async function getOrdersWithItems(
     itemsByOrderId.get(key).push(item);
   }
 
+  // print_history.printed_by is a bare user id; swap in { _id, name } for the list popup.
+  const printerIds = new Set();
+  for (const order of response.data) {
+    for (const entry of Array.isArray(order.print_history) ? order.print_history : []) {
+      const by = entry?.printed_by;
+      if (by && mongoose.Types.ObjectId.isValid(String(by))) printerIds.add(String(by));
+    }
+  }
+  const printerById = new Map();
+  if (printerIds.size) {
+    const printers = await User.find({ _id: { $in: [...printerIds] } })
+      .select("name email")
+      .lean();
+    for (const u of printers) printerById.set(String(u._id), u);
+  }
+
   const data = await attachCourierTrackingToOrders(
     response.data.map((order) => {
+      if (printerById.size && Array.isArray(order.print_history)) {
+        order = {
+          ...order,
+          print_history: order.print_history.map((entry) => {
+            const user = entry?.printed_by ? printerById.get(String(entry.printed_by)) : null;
+            return user
+              ? { ...entry, printed_by: { _id: user._id, name: user.name, email: user.email } }
+              : entry;
+          }),
+        };
+      }
       const order_items = itemsByOrderId.get(String(order._id)) || [];
       const order_items_total = order_items.reduce((sum, item) => {
         const sub = Number(item.subtotal);

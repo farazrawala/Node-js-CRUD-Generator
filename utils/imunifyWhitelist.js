@@ -2,7 +2,8 @@
  * Add a client's public IP to the Imunify360 whitelist on the live server, so its
  * bot-protection stops answering POS API calls with an HTML "Access denied" page.
  *
- * pos_admin runs under root's pm2, so `imunify360-agent` can be called directly.
+ * Live PM2 runs as the cPanel user, not root, so this helper retries with
+ * `sudo -n` when the agent refuses a non-root caller.
  * Where the agent is not installed (local dev) every call resolves as "skipped".
  */
 const net = require("net");
@@ -60,12 +61,22 @@ function sanitizeComment(text) {
     .slice(0, COMMENT_MAX_LEN);
 }
 
-function runAgent(args) {
+function agentEnv() {
+  const extra = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  const current = process.env.PATH || process.env.Path || "";
+  const sep = process.platform === "win32" ? ";" : ":";
+  return {
+    ...process.env,
+    PATH: current ? `${extra}${sep}${current}` : extra,
+  };
+}
+
+function runAgentOnce(bin, args) {
   return new Promise((resolve) => {
     execFile(
-      AGENT_BIN,
+      bin,
       args,
-      { timeout: AGENT_TIMEOUT_MS, windowsHide: true },
+      { timeout: AGENT_TIMEOUT_MS, windowsHide: true, env: agentEnv() },
       (error, stdout, stderr) => {
         resolve({
           error,
@@ -75,6 +86,41 @@ function runAgent(args) {
       }
     );
   });
+}
+
+function looksLikePrivilegeError(error, detail) {
+  if (!error) return false;
+  if (error.code === "EACCES" || error.code === "EPERM") return true;
+  return /must be root|need to be root|permission denied|operation not permitted|access denied|not permitted/i.test(
+    String(detail || "")
+  );
+}
+
+async function runAgent(args) {
+  const first = await runAgentOnce(AGENT_BIN, args);
+  if (!first.error || first.error.code === "ENOENT") return first;
+
+  const detail = first.stderr || first.stdout || first.error?.message || "";
+  if (process.platform === "win32" || !looksLikePrivilegeError(first.error, detail)) {
+    return first;
+  }
+
+  const sudoBin = AGENT_BIN.includes("/")
+    ? AGENT_BIN
+    : "/usr/bin/imunify360-agent";
+  const sudo = await runAgentOnce("sudo", ["-n", sudoBin, ...args]);
+  if (sudo.error?.code === "ENOENT") return first;
+  if (sudo.error) {
+    const sudoDetail = sudo.stderr || sudo.stdout || sudo.error?.message || "";
+    return {
+      error: sudo.error,
+      stdout: sudo.stdout,
+      stderr:
+        sudoDetail ||
+        `Imunify360 needs root. The API is not running as root, and passwordless sudo for ${sudoBin} is not available.`,
+    };
+  }
+  return sudo;
 }
 
 /**
