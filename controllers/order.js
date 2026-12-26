@@ -11707,6 +11707,41 @@ function companyPaymentAccountId(company, option) {
 }
 
 /**
+ * PATCH /api/order/update-preferred-courier/:id
+ * Body: { preferred_courier_id } (empty/null clears it).
+ */
+async function order_update_preferred_courier(req, res) {
+  const orderId = String(req.params?.id || "").trim();
+  if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+    return res.status(400).json({ success: false, status: 400, message: "Invalid order id" });
+  }
+  const raw = req.body?.preferred_courier_id;
+  const courierId = raw ? coalesceObjectId(raw) : null;
+  if (raw && !courierId) {
+    return res.status(400).json({ success: false, status: 400, message: "Invalid courier id" });
+  }
+  try {
+    const filter = { _id: orderId };
+    const companyId = coalesceObjectId(req.user?.company_id);
+    if (companyId) filter.company_id = companyId;
+    const order = await Order.findOneAndUpdate(
+      filter,
+      courierId ? { $set: { preferred_courier_id: courierId } } : { $unset: { preferred_courier_id: 1 } },
+      { new: true },
+    )
+      .select("_id preferred_courier_id")
+      .lean();
+    if (!order) {
+      return res.status(404).json({ success: false, status: 404, message: "Order not found" });
+    }
+    return res.json({ success: true, status: 200, data: order });
+  } catch (error) {
+    console.error("order_update_preferred_courier:", error?.message || error);
+    return res.status(500).json({ success: false, status: 500, message: "Could not save preferred courier" });
+  }
+}
+
+/**
  * PATCH /api/order/update-payment-method/:id
  * Sets the order receive-in account to one of the company's three payment defaults.
  */
@@ -11932,6 +11967,7 @@ module.exports = {
   order_update_tags,
   order_add_payment_proof,
   order_update_payment_method,
+  order_update_preferred_courier,
   dropIncompleteAddressWhenConfirmedByCall,
   buildNotConfirmedByCallFilter,
   order_sync_critical_tag,

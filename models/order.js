@@ -435,6 +435,11 @@ const modelSchema = new mongoose.Schema(
       ref: "courier",
       field_name: "Courier",
     },
+    preferred_courier_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "courier",
+      field_name: "Courier",
+    },
     // /** Courier billed shipping cost for this order. */
     // order_shipment_cost: {
     //   type: Number,
