@@ -91,12 +91,28 @@ async function requireApp(companyId) {
   return app;
 }
 
-async function buildConnectUrl({ companyId, userId }) {
+/**
+ * Where the browser goes after Facebook login: the POS page the user started
+ * from. Only http(s) URLs ending in /social-inbox/settings are accepted.
+ */
+function cleanReturnTo(raw) {
+  try {
+    const url = new URL(String(raw || ""));
+    if (!/^https?:$/.test(url.protocol)) return "";
+    if (url.protocol === "http:" && !/^(localhost|127\.0\.0\.1)$/.test(url.hostname)) return "";
+    if (!url.pathname.endsWith("/social-inbox/settings")) return "";
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return "";
+  }
+}
+
+async function buildConnectUrl({ companyId, userId, returnTo }) {
   const app = await requireApp(companyId);
-  const state = signState(
-    { company_id: String(companyId), user_id: String(userId) },
-    app.appSecret,
-  );
+  const payload = { company_id: String(companyId), user_id: String(userId) };
+  const back = cleanReturnTo(returnTo);
+  if (back) payload.return_to = back;
+  const state = signState(payload, app.appSecret);
   const url = new URL(`https://www.facebook.com/${graphVersion()}/dialog/oauth`);
   url.searchParams.set("client_id", app.appId);
   url.searchParams.set("redirect_uri", env("META_OAUTH_REDIRECT_URL"));
@@ -186,6 +202,15 @@ async function completeCallback(query) {
   const app = await requireApp(stateCompanyId(query.state));
   const state = verifyState(query.state, app.appSecret);
   if (!state) throw httpError(400, "The Facebook login link expired or was changed. Start again.");
+  try {
+    return await finishCallback(query, app, state);
+  } catch (error) {
+    error.returnTo = state.return_to || "";
+    throw error;
+  }
+}
+
+async function finishCallback(query, app, state) {
   if (!query.code) throw httpError(400, "Facebook did not return an authorization code.");
 
   const short = await graph.exchangeCode(String(query.code), app);
@@ -214,7 +239,7 @@ async function completeCallback(query) {
       page: pages[0],
       tokenExpiresAt: null,
     });
-    return { result: "connected", connection };
+    return { result: "connected", connection, returnTo: state.return_to || "" };
   }
 
   const pending = await SocialOAuthPending.create({
@@ -226,7 +251,7 @@ async function completeCallback(query) {
     pages: pages.map(pageSummary),
     expires_at: new Date(Date.now() + PENDING_TTL_MS),
   });
-  return { result: "pick", pendingId: String(pending._id) };
+  return { result: "pick", pendingId: String(pending._id), returnTo: state.return_to || "" };
 }
 
 async function loadPending(companyId, pendingId) {
@@ -812,6 +837,7 @@ async function reply(companyId, conversationId, { text, imageUrl, file, replyToM
 
 module.exports = {
   httpError,
+  cleanReturnTo,
   getStatus,
   buildConnectUrl,
   completeCallback,

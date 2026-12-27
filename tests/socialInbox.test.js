@@ -439,3 +439,15 @@ test("POST /webhook rejects a bad signature", async () => {
     assert.equal(response.status, 401);
   });
 });
+
+test("connect URL carries a safe POS return address in the signed state", async () => {
+  assert.equal(service.cleanReturnTo("https://pos.ordershub.pk/social-inbox/settings?x=1"), "https://pos.ordershub.pk/social-inbox/settings");
+  assert.equal(service.cleanReturnTo("https://testv3.websitedemolynk.com/pos/social-inbox/settings"), "https://testv3.websitedemolynk.com/pos/social-inbox/settings");
+  assert.equal(service.cleanReturnTo("http://localhost:5173/social-inbox/settings"), "http://localhost:5173/social-inbox/settings");
+  assert.equal(service.cleanReturnTo("http://evil.com/social-inbox/settings"), "");
+  assert.equal(service.cleanReturnTo("https://evil.com/login"), "");
+  assert.equal(service.cleanReturnTo("javascript:alert(1)"), "");
+  const url = new URL(await service.buildConnectUrl({ companyId: COMPANY_A, userId: "u1", returnTo: "https://pos.ordershub.pk/social-inbox/settings" }));
+  const state = verifyState(url.searchParams.get("state"), SECRET);
+  assert.equal(state.return_to, "https://pos.ordershub.pk/social-inbox/settings");
+});

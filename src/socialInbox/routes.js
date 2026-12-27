@@ -57,8 +57,8 @@ function wrap(handler) {
   };
 }
 
-function redirectToSettings(res, params) {
-  const target = new URL(`${frontendUrl()}/social-inbox/settings`);
+function redirectToSettings(res, params, returnTo = "") {
+  const target = new URL(service.cleanReturnTo(returnTo) || `${frontendUrl()}/social-inbox/settings`);
   Object.entries(params).forEach(([key, value]) => {
     if (value) target.searchParams.set(key, String(value).slice(0, 300));
   });
@@ -106,15 +106,16 @@ router.get("/callback", async (req, res) => {
   try {
     const outcome = await service.completeCallback(req.query);
     if (outcome.result === "pick") {
-      return redirectToSettings(res, { social: "pick", pending: outcome.pendingId });
+      return redirectToSettings(res, { social: "pick", pending: outcome.pendingId }, outcome.returnTo);
     }
-    return redirectToSettings(res, {
-      social: "connected",
-      page: outcome.connection.page_name,
-    });
+    return redirectToSettings(
+      res,
+      { social: "connected", page: outcome.connection.page_name },
+      outcome.returnTo,
+    );
   } catch (error) {
     if ((error.status || 500) >= 500) console.error("[social-inbox] callback:", error?.message);
-    return redirectToSettings(res, { social: "error", message: error.message });
+    return redirectToSettings(res, { social: "error", message: error.message }, error.returnTo);
   }
 });
 
@@ -160,6 +161,7 @@ router.get(
     const url = await service.buildConnectUrl({
       companyId: companyIdFromRequest(req),
       userId: userIdFromRequest(req),
+      returnTo: req.query?.return_to,
     });
     res.json({ success: true, message: "Facebook login URL", data: { url } });
   }),
