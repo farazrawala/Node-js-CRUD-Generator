@@ -1,0 +1,300 @@
+/**
+ * WhatsApp Rules: pure query/phone helpers, then the API controllers against a
+ * throwaway local MongoDB (dropped afterwards; skipped when none answers).
+ */
+const { after, before, describe, it } = require("node:test");
+const assert = require("node:assert/strict");
+const mongoose = require("mongoose");
+const {
+  buildRuleMatch,
+  normalizeRecipientPhone,
+  pickRecipients,
+  RuleError,
+} = require("../utils/whatsappRules");
+
+describe("whatsappRules helpers", () => {
+  const companyId = new mongoose.Types.ObjectId();
+
+  it("normalizes Pakistan numbers like chat.js", () => {
+    assert.equal(normalizeRecipientPhone("0300-1234567"), "923001234567");
+    assert.equal(normalizeRecipientPhone("3001234567"), "923001234567");
+    assert.equal(normalizeRecipientPhone("+92 300 1234567"), "923001234567");
+    assert.equal(normalizeRecipientPhone("0092 300 1234567"), "923001234567");
+    assert.equal(normalizeRecipientPhone("12345"), "");
+    assert.equal(normalizeRecipientPhone(""), "");
+  });
+
+  it("always scopes to the company and skips deleted orders", () => {
+    const match = buildRuleMatch(companyId, { source: { type: "all" }, filters: [] });
+    assert.deepEqual(match, { company_id: companyId, deletedAt: null });
+  });
+
+  it("applies only the first N filters for step counts", () => {
+    const rule = {
+      filters: [
+        { field: "tracking", op: "missing" },
+        { field: "tag", op: "has", value: "incomplete_address" },
+      ],
+    };
+    assert.ok(buildRuleMatch(companyId, rule, 1).$and[0].$nor, "one filter is used as-is");
+    assert.equal(buildRuleMatch(companyId, rule).$and[0].$and.length, 2, "two AND-ed filters");
+  });
+
+  it("rejects unknown fields, operators and bad store ids", () => {
+    assert.throws(() => buildRuleMatch(companyId, { filters: [{ field: "x", op: "is" }] }), RuleError);
+    assert.throws(() => buildRuleMatch(companyId, { filters: [{ field: "tag", op: "nope", value: "a" }] }), RuleError);
+    assert.throws(() => buildRuleMatch(companyId, { filters: [{ field: "tag", op: "has" }] }), RuleError);
+    assert.throws(() => buildRuleMatch(companyId, { source: { type: "store", id: "abc" } }), RuleError);
+    assert.throws(() => buildRuleMatch(null, {}), RuleError);
+  });
+
+  it("dedupes phones across batches and counts unusable phones", () => {
+    const seenPhones = new Set();
+    const a = pickRecipients(
+      [
+        { _id: "1", phone: "03001234567" },
+        { _id: "2", phone: "+923001234567" },
+        { _id: "3", phone: "" },
+      ],
+      { seenPhones },
+    );
+    assert.equal(a.recipients.length, 1);
+    assert.equal(a.duplicates, 1);
+    assert.equal(a.skippedNoPhone, 1);
+    const b = pickRecipients([{ _id: "4", phone: "0300 1234567" }], { seenPhones });
+    assert.equal(b.recipients.length, 0);
+    const every = pickRecipients(
+      [
+        { _id: "1", phone: "03001234567" },
+        { _id: "2", phone: "03001234567" },
+      ],
+      { dedupeByPhone: false },
+    );
+    assert.equal(every.recipients.length, 2);
+  });
+});
+
+const MONGO = process.env.WA_AUTOMATION_TEST_MONGO || "mongodb://127.0.0.1:27017";
+const DB_NAME = `whatsapp_rules_it_${Date.now()}`;
+
+describe("whatsapp-rules API", () => {
+  let available = false;
+  let ctrl;
+  let Order;
+  const companyId = new mongoose.Types.ObjectId();
+  const otherCompanyId = new mongoose.Types.ObjectId();
+  const storeA = new mongoose.Types.ObjectId();
+  const storeB = new mongoose.Types.ObjectId();
+  const user = { _id: new mongoose.Types.ObjectId(), company_id: { _id: companyId, company_name: "Acme" } };
+
+  before(async () => {
+    try {
+      await mongoose.connect(`${MONGO}/${DB_NAME}`, { serverSelectionTimeoutMS: 1500 });
+      available = true;
+    } catch {
+      return;
+    }
+    ctrl = require("../controllers/whatsapp_rules");
+    Order = require("../models/order");
+    const Integration = require("../models/integration");
+    await Integration.collection.insertMany([
+      { _id: storeA, name: "Store A", company_id: companyId, deletedAt: null },
+      { _id: storeB, name: "Store B", company_id: companyId, deletedAt: null },
+    ]);
+
+    // Store A: 30,004 orders. 130 without tracking, 30 of those tagged
+    // incomplete_address (one sharing a phone, one with no phone).
+    const docs = [];
+    const base = (i, extra) => ({
+      _id: new mongoose.Types.ObjectId(),
+      company_id: companyId,
+      integration_id: storeA,
+      name: `Customer ${i}`,
+      phone: `0300${String(1000000 + i).slice(-7)}`,
+      order_no: `ORD-${i}`,
+      order_status: "placed",
+      city: i % 2 ? "Lahore" : "Karachi",
+      tags: [],
+      deletedAt: null,
+      courier_tracking_number: `CN${i}`,
+      ...extra,
+    });
+    for (let i = 0; i < 30004; i += 1) {
+      if (i < 30) {
+        docs.push(base(i, { courier_tracking_number: i % 3 ? "" : null, tags: ["incomplete_address"] }));
+      } else if (i < 130) {
+        docs.push(base(i, { courier_tracking_number: i % 2 ? "   " : undefined }));
+      } else {
+        docs.push(base(i));
+      }
+    }
+    docs[1].phone = docs[0].phone; // duplicate phone
+    docs[2].phone = "n/a"; // no usable phone
+    docs.push(base(99999, { integration_id: storeB, courier_tracking_number: "", tags: ["incomplete_address"] }));
+    docs.push(base(99998, { company_id: otherCompanyId, courier_tracking_number: "", tags: ["incomplete_address"] }));
+    docs.push(base(99997, { deletedAt: new Date(), courier_tracking_number: "", tags: ["incomplete_address"] }));
+    await Order.collection.insertMany(docs);
+  });
+
+  after(async () => {
+    if (!available) return;
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  });
+
+  async function call(fn, body = {}, as = user) {
+    const res = {
+      statusCode: 200,
+      body: null,
+      status(code) {
+        this.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        this.body = payload;
+        return this;
+      },
+    };
+    await fn({ user: as, body, query: {} }, res);
+    return res;
+  }
+
+  const sampleRule = (extra = {}) => ({
+    source: { type: "store", id: String(storeA) },
+    filters: [
+      { field: "tracking", op: "missing" },
+      { field: "tag", op: "has", value: "incomplete_address" },
+    ],
+    ...extra,
+  });
+
+  it("counts shrink 30,004 → 130 → 30 for the sample rule", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const res = await call(ctrl.preview, sampleRule());
+    assert.equal(res.statusCode, 200);
+    const d = res.body.data;
+    assert.deepEqual(d.steps, [
+      { label: "Store A", count: 30004 },
+      { label: "Does not have tracking id", join: "and", count: 130 },
+      { label: "Has tag incomplete_address", join: "and", count: 30 },
+    ]);
+    assert.equal(d.orderCount, 30);
+    assert.equal(d.skippedNoPhone, 1);
+    assert.equal(d.duplicates, 1);
+    assert.equal(d.total, 28);
+    assert.equal(d.preview[0].phone, "923001000000");
+    assert.equal(d.preview[0].storeName, "Store A");
+    assert.equal(d.preview[0].orderNo, "ORD-0");
+    assert.equal(d.preview[0].customerName, "Customer 0");
+    assert.equal(d.preview[0].trackingId, "");
+    assert.equal(typeof d.preview[0].orderTotal, "number");
+    assert.deepEqual(d.preview[0].tags, ["incomplete_address"]);
+  });
+
+  it("sends for every matching order when dedupe is off", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const res = await call(ctrl.preview, sampleRule({ dedupeByPhone: false }));
+    assert.equal(res.body.data.total, 29);
+  });
+
+  it("never returns another company's orders", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const res = await call(ctrl.preview, { source: { type: "all" }, filters: sampleRule().filters });
+    // 30 in Store A + 1 in Store B; the other company's and the deleted order are excluded.
+    assert.equal(res.body.data.orderCount, 31);
+    const other = await call(ctrl.preview, sampleRule(), {
+      _id: user._id,
+      company_id: { _id: otherCompanyId },
+    });
+    // The other company only sees its own single matching order.
+    assert.equal(other.body.data.orderCount, 1);
+    assert.ok(other.body.data.preview.every((r) => r.orderNo === "ORD-99998"));
+  });
+
+  it("pages recipients with skip/limit (spec) and afterId (stable cursor)", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const first = await call(ctrl.recipients, { ...sampleRule(), skip: 0, limit: 20 });
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.body.data.total, 28);
+    assert.equal(first.body.data.skip, 0);
+    assert.equal(first.body.data.limit, 20);
+    assert.equal(first.body.data.recipients.length, 20);
+    const second = await call(ctrl.recipients, { ...sampleRule(), skip: 20, limit: 20 });
+    assert.equal(second.body.data.recipients.length, 8);
+    assert.equal(second.body.data.done, true);
+    const all = [...first.body.data.recipients, ...second.body.data.recipients];
+    assert.equal(new Set(all.map((r) => r.phone)).size, 28, "dedupe holds across pages");
+    assert.ok(all.every((r) => /^92\d{10}$/.test(r.phone)));
+
+    const a = await call(ctrl.recipients, { ...sampleRule(), limit: 20, afterId: "" });
+    const b = await call(ctrl.recipients, { ...sampleRule(), limit: 20, afterId: a.body.data.lastId });
+    assert.equal(b.body.data.total, 28);
+    assert.equal(b.body.data.done, true);
+    const orders = [...a.body.data.recipients, ...b.body.data.recipients].map((r) => r.orderId);
+    assert.equal(new Set(orders).size, orders.length);
+  });
+
+  it("accepts spec ops (eq / missing) and labels them", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const res = await call(ctrl.preview, {
+      source: { type: "store", id: String(storeA) },
+      filters: [
+        { field: "tracking", op: "missing" },
+        { field: "tag", op: "missing", value: "incomplete_address" },
+        { field: "city", op: "eq", value: "lahore" },
+        { field: "order_status", op: "eq", value: "placed" },
+      ],
+      previewLimit: 0,
+    });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(
+      res.body.data.steps.map((s) => s.label),
+      ["Store A", "Does not have tracking id", "Does not have tag incomplete_address", "City is lahore", "Order status is placed"],
+    );
+    assert.equal(res.body.data.steps[2].count, 100);
+    assert.equal(res.body.data.steps[3].count, 50);
+    assert.equal(res.body.data.preview.length, 0);
+  });
+
+  it("lists stores with counts and the company's tags", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const res = await call(ctrl.sources);
+    assert.deepEqual(res.body.data.allOrders, { id: "all", label: "All orders", count: 30005 });
+    const byName = Object.fromEntries(res.body.data.stores.map((s) => [s.label, s.count]));
+    assert.equal(byName["Store A"], 30004);
+    assert.equal(byName["Store B"], 1);
+    assert.ok(res.body.data.cities.some((c) => c.label === "Lahore"));
+    const tags = await call(ctrl.tags);
+    assert.ok(Array.isArray(tags.body.data));
+    assert.ok(tags.body.data.includes("incomplete_address"));
+    assert.ok(tags.body.data.includes("confirmed_by_call"));
+  });
+
+  it("combines rules with OR (AND binds tighter)", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    // has tracking (29,874)  OR  (no tracking AND tag incomplete_address) (30) → 29,904
+    const res = await call(ctrl.preview, {
+      source: { type: "store", id: String(storeA) },
+      filters: [
+        { field: "tracking", op: "has" },
+        { field: "tracking", op: "missing", join: "or" },
+        { field: "tag", op: "has", value: "incomplete_address", join: "and" },
+      ],
+      previewLimit: 0,
+    });
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(
+      res.body.data.steps.map((s) => [s.join || "", s.count]),
+      [["", 30004], ["and", 29874], ["or", 30004], ["and", 29904]],
+    );
+    const bad = await call(ctrl.preview, { filters: [{ field: "tracking", op: "has" }, { field: "tracking", op: "has", join: "xor" }] });
+    assert.equal(bad.statusCode, 400);
+  });
+
+  it("rejects a user without a company and bad input", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    assert.equal((await call(ctrl.preview, sampleRule(), { _id: user._id })).statusCode, 401);
+    assert.equal((await call(ctrl.preview, { filters: [{ field: "zzz" }] })).statusCode, 400);
+    assert.equal((await call(ctrl.recipients, { ...sampleRule(), afterId: "x" })).statusCode, 400);
+  });
+});

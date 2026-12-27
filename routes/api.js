@@ -866,6 +866,14 @@ router.post("/chat/mark-not-available/:id", markChatNotAvailable);
 router.get("/chats/mark-not-available/:id", markChatNotAvailable);
 router.post("/chats/mark-not-available/:id", markChatNotAvailable);
 
+// WhatsApp Rules (extension Rules tab) — company from the Bearer token.
+// Under /chat so the extension's /api/chat allowlist covers it.
+const whatsappRulesCtrl = require("../controllers/whatsapp_rules");
+router.get("/chat/rules/sources", whatsappRulesCtrl.sources);
+router.get("/chat/rules/tags", whatsappRulesCtrl.tags);
+router.post("/chat/rules/preview", whatsappRulesCtrl.preview);
+router.post("/chat/rules/recipients", whatsappRulesCtrl.recipients);
+
 // WhatsApp Automation (flow builder, logs, settings) — company from the Bearer token
 router.get("/wa-automation/flows", waAutomationCtrl.listFlows);
 router.post("/wa-automation/flows", waAutomationCtrl.createFlow);
