@@ -142,7 +142,7 @@ describe("whatsapp-rules API", () => {
     await mongoose.disconnect();
   });
 
-  async function call(fn, body = {}, as = user) {
+  async function call(fn, body = {}, as = user, params = {}) {
     const res = {
       statusCode: 200,
       body: null,
@@ -155,7 +155,7 @@ describe("whatsapp-rules API", () => {
         return this;
       },
     };
-    await fn({ user: as, body, query: {} }, res);
+    await fn({ user: as, body, query: {}, params }, res);
     return res;
   }
 
@@ -296,5 +296,100 @@ describe("whatsapp-rules API", () => {
     assert.equal((await call(ctrl.preview, sampleRule(), { _id: user._id })).statusCode, 401);
     assert.equal((await call(ctrl.preview, { filters: [{ field: "zzz" }] })).statusCode, 400);
     assert.equal((await call(ctrl.recipients, { ...sampleRule(), afterId: "x" })).statusCode, 400);
+  });
+
+  const savedBody = (extra = {}) => ({
+    name: "Not Answering",
+    source: { type: "store", id: String(storeA) },
+    filters: [
+      { field: "tracking", op: "missing" },
+      { field: "tag", op: "has", value: "incomplete_address", join: "and" },
+    ],
+    dedupeByPhone: true,
+    template: "Hi {customer_name}",
+    minDelay: 30,
+    maxDelay: 60,
+    ...extra,
+  });
+
+  it("saves, lists, updates, runs and soft-deletes company rules", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+
+    const created = await call(ctrl.createSaved, savedBody());
+    assert.equal(created.statusCode, 201);
+    assert.equal(created.body.data.name, "Not Answering");
+    assert.equal(created.body.data.source.id, String(storeA));
+    assert.equal(created.body.data.lastCount, 0);
+    assert.equal(created.body.data.lastRun, null);
+    const id = created.body.data._id;
+    const loadedAt = created.body.data.updatedAt;
+
+    const listed = await call(ctrl.listSaved);
+    assert.equal(listed.statusCode, 200);
+    assert.equal(listed.body.data[0]._id, id);
+
+    const patched = await call(
+      ctrl.updateSaved,
+      { name: "No Answer", updatedAt: loadedAt },
+      user,
+      { id },
+    );
+    assert.equal(patched.statusCode, 200);
+    assert.equal(patched.body.data.name, "No Answer");
+    assert.equal(patched.body.data.template, "Hi {customer_name}");
+
+    const stale = await call(
+      ctrl.updateSaved,
+      { name: "Stale", updatedAt: loadedAt },
+      user,
+      { id },
+    );
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.body.message, "Someone else changed this rule");
+    assert.equal(stale.body.data.name, "No Answer");
+
+    const ran = await call(
+      ctrl.runSaved,
+      { status: "done", sent: 3, failed: 0, notOnWa: 0, total: 3 },
+      user,
+      { id },
+    );
+    assert.equal(ran.statusCode, 200);
+    assert.equal(ran.body.data.lastCount, 3);
+    assert.equal(ran.body.data.lastRun.status, "done");
+    assert.equal(ran.body.data.lastRun.sent, 3);
+    assert.equal(ran.body.data.lastRun.by, String(user._id));
+
+    const other = await call(ctrl.updateSaved, { name: "Hack", updatedAt: ran.body.data.updatedAt }, {
+      _id: user._id,
+      company_id: { _id: otherCompanyId },
+    }, { id });
+    assert.equal(other.statusCode, 404);
+
+    const removed = await call(ctrl.deleteSaved, {}, user, { id });
+    assert.equal(removed.statusCode, 200);
+    assert.equal(removed.body.success, true);
+    const afterDelete = await call(ctrl.listSaved);
+    assert.equal(afterDelete.body.data.some((r) => r._id === id), false);
+    assert.equal((await call(ctrl.deleteSaved, {}, user, { id })).statusCode, 404);
+  });
+
+  it("rejects invalid saved rules and a missing company", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    assert.equal((await call(ctrl.listSaved, {}, { _id: user._id })).statusCode, 401);
+    assert.equal((await call(ctrl.createSaved, savedBody({ name: "" }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ name: "x".repeat(81) }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ minDelay: 4 }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ minDelay: 90, maxDelay: 30 }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ template: "x".repeat(2001) }))).statusCode, 400);
+    assert.equal(
+      (await call(ctrl.createSaved, savedBody({ source: { type: "store", id: String(new mongoose.Types.ObjectId()) } }))).statusCode,
+      400,
+    );
+    assert.equal(
+      (await call(ctrl.createSaved, savedBody({ filters: Array.from({ length: 21 }, () => ({ field: "tracking", op: "has" })) }))).statusCode,
+      400,
+    );
+    assert.equal((await call(ctrl.updateSaved, { name: "X" }, user, { id: "nope" })).statusCode, 404);
   });
 });

@@ -7,14 +7,29 @@
  *   POST /api/chat/rules/preview     { total, skippedNoPhone, duplicates, orderCount, steps[], preview[] }
  *   POST /api/chat/rules/recipients  { total, skip, limit, recipients[], lastId, done }
  *
+ * Saved rules (shared per company):
+ *   GET    /api/chat/rules/saved
+ *   POST   /api/chat/rules/saved
+ *   PATCH  /api/chat/rules/saved/:id
+ *   DELETE /api/chat/rules/saved/:id
+ *   POST   /api/chat/rules/saved/:id/run
+ *
  * company_id always comes from the Bearer token (never the body/query), so a
  * user only ever sees their own company's orders.
  */
 const mongoose = require("mongoose");
 const Order = require("../models/order");
 const Integration = require("../models/integration");
+const WaRule = require("../models/wa_rule");
 const { coalesceObjectId } = require("../utils/modelHelper");
 const { RuleError, buildRuleMatch, filterLabel, pickRecipients } = require("../utils/whatsappRules");
+const {
+  parseSavedRule,
+  parseRunBody,
+  parseUpdatedAt,
+  presentRule,
+  toObjectId,
+} = require("../utils/whatsappSavedRules");
 
 const PREVIEW_LIMIT_MAX = 50;
 const BATCH_LIMIT_MAX = 200;
@@ -41,8 +56,13 @@ function companyIdOf(req) {
   return id instanceof mongoose.Types.ObjectId ? id : null;
 }
 
-function fail(res, status, message) {
-  return res.status(status).json({ success: false, message });
+function userIdOf(req) {
+  const id = coalesceObjectId(req.user?._id);
+  return id instanceof mongoose.Types.ObjectId ? id : null;
+}
+
+function fail(res, status, message, extra = {}) {
+  return res.status(status).json({ success: false, message, ...extra });
 }
 
 function handleError(res, err, label) {
@@ -293,4 +313,138 @@ async function recipients(req, res) {
   }
 }
 
-module.exports = { sources, tags, preview, recipients };
+function savedScope(companyId, id) {
+  const filter = { company_id: companyId, deletedAt: null };
+  if (id) filter._id = id;
+  return filter;
+}
+
+async function loadSavedRule(companyId, rawId) {
+  const id = toObjectId(rawId);
+  if (!id) return null;
+  return WaRule.findOne(savedScope(companyId, id)).lean();
+}
+
+async function listSaved(req, res) {
+  const companyId = companyIdOf(req);
+  if (!companyId) return fail(res, 401, "Log in to the POS first");
+  try {
+    const docs = await WaRule.find(savedScope(companyId)).sort({ updatedAt: -1 }).lean();
+    return res.json({ success: true, data: docs.map(presentRule) });
+  } catch (err) {
+    return handleError(res, err, "saved list");
+  }
+}
+
+async function createSaved(req, res) {
+  const companyId = companyIdOf(req);
+  if (!companyId) return fail(res, 401, "Log in to the POS first");
+  try {
+    const fields = await parseSavedRule(companyId, req.body);
+    const userId = userIdOf(req);
+    const doc = await WaRule.create({
+      ...fields,
+      company_id: companyId,
+      created_by: userId,
+      updated_by: userId,
+    });
+    return res.status(201).json({ success: true, data: presentRule(doc.toObject()) });
+  } catch (err) {
+    return handleError(res, err, "saved create");
+  }
+}
+
+async function updateSaved(req, res) {
+  const companyId = companyIdOf(req);
+  if (!companyId) return fail(res, 401, "Log in to the POS first");
+  try {
+    const existing = await loadSavedRule(companyId, req.params?.id);
+    if (!existing) return fail(res, 404, "Rule not found");
+
+    const clientUpdatedAt = parseUpdatedAt(req.body?.updatedAt);
+    if (existing.updatedAt && existing.updatedAt.getTime() > clientUpdatedAt.getTime()) {
+      return fail(res, 409, "Someone else changed this rule", { data: presentRule(existing) });
+    }
+
+    const fields = await parseSavedRule(companyId, req.body, { existing, partial: true });
+    const userId = userIdOf(req);
+    const updated = await WaRule.findOneAndUpdate(
+      {
+        ...savedScope(companyId, existing._id),
+        updatedAt: { $lte: clientUpdatedAt },
+      },
+      { $set: { ...fields, updated_by: userId } },
+      { new: true },
+    ).lean();
+
+    if (!updated) {
+      const current = await loadSavedRule(companyId, existing._id);
+      if (!current) return fail(res, 404, "Rule not found");
+      return fail(res, 409, "Someone else changed this rule", { data: presentRule(current) });
+    }
+    return res.json({ success: true, data: presentRule(updated) });
+  } catch (err) {
+    return handleError(res, err, "saved update");
+  }
+}
+
+async function deleteSaved(req, res) {
+  const companyId = companyIdOf(req);
+  if (!companyId) return fail(res, 401, "Log in to the POS first");
+  try {
+    const existing = await loadSavedRule(companyId, req.params?.id);
+    if (!existing) return fail(res, 404, "Rule not found");
+    await WaRule.updateOne(savedScope(companyId, existing._id), {
+      $set: { deletedAt: new Date(), updated_by: userIdOf(req) },
+    });
+    return res.json({ success: true });
+  } catch (err) {
+    return handleError(res, err, "saved delete");
+  }
+}
+
+async function runSaved(req, res) {
+  const companyId = companyIdOf(req);
+  if (!companyId) return fail(res, 401, "Log in to the POS first");
+  try {
+    const existing = await loadSavedRule(companyId, req.params?.id);
+    if (!existing) return fail(res, 404, "Rule not found");
+    const run = parseRunBody(req.body);
+    const userId = userIdOf(req);
+    const updated = await WaRule.findOneAndUpdate(
+      savedScope(companyId, existing._id),
+      {
+        $set: {
+          lastCount: run.sent,
+          lastRun: {
+            status: run.status,
+            sent: run.sent,
+            failed: run.failed,
+            notOnWa: run.notOnWa,
+            total: run.total,
+            finishedAt: new Date(),
+            by: userId,
+          },
+          updated_by: userId,
+        },
+      },
+      { new: true },
+    ).lean();
+    if (!updated) return fail(res, 404, "Rule not found");
+    return res.json({ success: true, data: presentRule(updated) });
+  } catch (err) {
+    return handleError(res, err, "saved run");
+  }
+}
+
+module.exports = {
+  sources,
+  tags,
+  preview,
+  recipients,
+  listSaved,
+  createSaved,
+  updateSaved,
+  deleteSaved,
+  runSaved,
+};

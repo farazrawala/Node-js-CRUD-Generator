@@ -3122,9 +3122,9 @@ function buildPaymentNotReceivedFilter(query = {}) {
 
 /**
  * `?not_confirmed_by_call=1`: pending orders without `confirmed_by_call`,
- * `confirmed_by_whatsapp` or `incomplete_address`, leaving out bank-transfer
- * orders until they have `payment_received`, and orders that already have a
- * courier tracking number.
+ * `confirmed_by_whatsapp`, `incomplete_address` or `not_answering`, leaving out
+ * bank-transfer orders until they have `payment_received`, and orders that
+ * already have a courier tracking number.
  * Saved notconfirm_tag_conditions order-number ranges also limit the list.
  */
 async function buildNotConfirmedByCallFilter(query = {}, companyId) {
@@ -3132,14 +3132,17 @@ async function buildNotConfirmedByCallFilter(query = {}, companyId) {
     String(query?.not_confirmed_by_call || "").trim().toLowerCase(),
   );
   if (!on) return {};
-  const notConfirmedTags = { $nin: ["confirmed_by_call", "confirmed_by_whatsapp"] };
+  const notConfirmedTags = {
+    $nin: ["confirmed_by_call", "confirmed_by_whatsapp", "not_answering"],
+  };
   const filter = {
     tags: notConfirmedTags,
     order_status: /^pending$/i,
   };
-  // Fixed: an incomplete address always keeps the order out of Processing.
+  // Fixed: incomplete address and not answering always keep the order out of Processing.
   const clauses = [
     { tags: { $ne: "incomplete_address" } },
+    { tags: { $ne: "not_answering" } },
     // Fixed: only orders that do not have a courier tracking number yet.
     {
       $or: [
@@ -11724,6 +11727,10 @@ async function order_update_preferred_courier(req, res) {
     const filter = { _id: orderId };
     const companyId = coalesceObjectId(req.user?.company_id);
     if (companyId) filter.company_id = companyId;
+    const existing = await Order.findOne(filter).select("_id company_id preferred_courier_id").lean();
+    if (!existing) {
+      return res.status(404).json({ success: false, status: 404, message: "Order not found" });
+    }
     const order = await Order.findOneAndUpdate(
       filter,
       courierId ? { $set: { preferred_courier_id: courierId } } : { $unset: { preferred_courier_id: 1 } },
@@ -11734,7 +11741,53 @@ async function order_update_preferred_courier(req, res) {
     if (!order) {
       return res.status(404).json({ success: false, status: 404, message: "Order not found" });
     }
-    return res.json({ success: true, status: 200, data: order });
+
+    // Activity note, only when the preferred courier actually changed.
+    let noteRow = null;
+    const previousId = coalesceObjectId(existing.preferred_courier_id);
+    if (String(previousId || "") !== String(courierId || "")) {
+      try {
+        const Courier = require("../models/courier");
+        const ids = [previousId, courierId].filter(Boolean);
+        const rows = ids.length ? await Courier.find({ _id: { $in: ids } }).select("_id name").lean() : [];
+        const nameOf = (id) =>
+          String(rows.find((row) => String(row._id) === String(id))?.name || "").trim() || "a courier";
+        const actor = String(req.user?.name || req.user?.email || "").trim();
+        const by = actor ? ` by ${actor}` : "";
+        const noteText = !courierId
+          ? `Preferred courier removed (was ${nameOf(previousId)})${by}`
+          : previousId
+            ? `Preferred courier changed from ${nameOf(previousId)} to ${nameOf(courierId)}${by}`
+            : `Preferred courier set to ${nameOf(courierId)}${by}`;
+        const actorUserId = coalesceObjectId(req.user?._id);
+        const noteDoc = {
+          order_id: existing._id,
+          type: "notes",
+          note: noteText,
+          company_id: existing.company_id || companyId,
+          status: "active",
+          deletedAt: null,
+        };
+        if (actorUserId) {
+          noteDoc.created_by = actorUserId;
+          noteDoc.updated_by = actorUserId;
+        }
+        noteRow = await OrderNotes.create(noteDoc);
+        await invalidateModuleListCaches(noteDoc.company_id, "order").catch(() => {});
+      } catch (noteError) {
+        // The courier is saved; a failed note must not fail the request.
+        console.error("order_update_preferred_courier note:", noteError?.message || noteError);
+      }
+    }
+
+    return res.json({
+      success: true,
+      status: 200,
+      data: {
+        ...order,
+        note: noteRow ? { _id: noteRow._id, note: noteRow.note, createdAt: noteRow.createdAt } : null,
+      },
+    });
   } catch (error) {
     console.error("order_update_preferred_courier:", error?.message || error);
     return res.status(500).json({ success: false, status: 500, message: "Could not save preferred courier" });

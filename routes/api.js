@@ -873,6 +873,11 @@ router.get("/chat/rules/sources", whatsappRulesCtrl.sources);
 router.get("/chat/rules/tags", whatsappRulesCtrl.tags);
 router.post("/chat/rules/preview", whatsappRulesCtrl.preview);
 router.post("/chat/rules/recipients", whatsappRulesCtrl.recipients);
+router.get("/chat/rules/saved", whatsappRulesCtrl.listSaved);
+router.post("/chat/rules/saved", whatsappRulesCtrl.createSaved);
+router.patch("/chat/rules/saved/:id", whatsappRulesCtrl.updateSaved);
+router.delete("/chat/rules/saved/:id", whatsappRulesCtrl.deleteSaved);
+router.post("/chat/rules/saved/:id/run", whatsappRulesCtrl.runSaved);
 
 // WhatsApp Automation (flow builder, logs, settings) — company from the Bearer token
 router.get("/wa-automation/flows", waAutomationCtrl.listFlows);

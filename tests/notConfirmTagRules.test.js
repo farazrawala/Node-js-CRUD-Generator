@@ -36,14 +36,19 @@ describe("not confirm order-number rules", () => {
 });
 
 describe("not confirmed list filter", () => {
-  it("excludes pending orders confirmed by call or WhatsApp", async () => {
+  it("excludes pending orders confirmed by call or WhatsApp, or tagged not answering", async () => {
     const filter = await buildNotConfirmedByCallFilter({
       not_confirmed_by_call: "1",
     });
     assert.deepEqual(filter.tags, {
-      $nin: ["confirmed_by_call", "confirmed_by_whatsapp"],
+      $nin: ["confirmed_by_call", "confirmed_by_whatsapp", "not_answering"],
     });
     assert.equal(String(filter.order_status), String(/^pending$/i));
+    assert.ok(
+      (filter.$and || []).some(
+        (clause) => clause?.tags?.$ne === "not_answering",
+      ),
+    );
   });
 
   it("does not apply when the query flag is off", async () => {
