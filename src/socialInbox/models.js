@@ -43,6 +43,8 @@ const connectionSchema = new Schema(
     disconnected_at: { type: Date, default: null },
     last_sync_at: { type: Date, default: null },
     last_error: { type: String, default: "" },
+    /** CONNECTION_FEATURES_VERSION the Page was last connected under. 0 = before comments. */
+    features_version: { type: Number, default: 0 },
   },
   { timestamps, collection: "social_connection" },
 );
@@ -131,6 +133,74 @@ messageSchema.index(
 );
 messageSchema.index({ company_id: 1, conversation_id: 1, sent_at: -1 });
 
+/**
+ * One thread per top-level post comment. Replies (ours and the customer's)
+ * are SocialComment rows under it.
+ */
+const commentThreadSchema = new Schema(
+  {
+    company_id: companyRef,
+    connection_id: {
+      type: Schema.Types.ObjectId,
+      ref: "social_connection",
+      required: true,
+    },
+    /** "messenger" = Facebook Page post, "instagram" = Instagram media. */
+    platform: { type: String, enum: PLATFORMS, required: true },
+    /** Meta id of the top-level comment. */
+    meta_comment_id: { type: String, required: true },
+    post_id: { type: String, default: "" },
+    post_snippet: { type: String, default: "" },
+    post_permalink: { type: String, default: "" },
+    commenter_id: { type: String, default: "" },
+    commenter_name: { type: String, default: "" },
+    comment_text: { type: String, default: "" },
+    last_text: { type: String, default: "" },
+    last_at: { type: Date, default: null },
+    last_direction: { type: String, enum: ["inbound", "outbound", ""], default: "" },
+    unread_count: { type: Number, default: 0, min: 0 },
+  },
+  { timestamps, collection: "social_comment_thread" },
+);
+commentThreadSchema.index({ company_id: 1, platform: 1, meta_comment_id: 1 }, { unique: true });
+commentThreadSchema.index({ company_id: 1, last_at: -1 });
+
+const commentSchema = new Schema(
+  {
+    company_id: companyRef,
+    thread_id: {
+      type: Schema.Types.ObjectId,
+      ref: "social_comment_thread",
+      required: true,
+    },
+    platform: { type: String, enum: PLATFORMS, required: true },
+    /** Empty only while a reply is in flight or after it failed. */
+    meta_comment_id: { type: String, default: undefined },
+    parent_comment_id: { type: String, default: "" },
+    direction: { type: String, enum: ["inbound", "outbound"], required: true },
+    text: { type: String, default: "" },
+    author_id: { type: String, default: "" },
+    author_name: { type: String, default: "" },
+    sent_at: { type: Date, default: Date.now },
+    status: {
+      type: String,
+      enum: ["sending", "received", "sent", "failed", "deleted"],
+      default: "received",
+    },
+    error_message: { type: String, default: "" },
+    sent_by: { type: Schema.Types.ObjectId, ref: "user" },
+  },
+  { timestamps, collection: "social_comment" },
+);
+commentSchema.index(
+  { company_id: 1, meta_comment_id: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { meta_comment_id: { $type: "string" } },
+  },
+);
+commentSchema.index({ company_id: 1, thread_id: 1, sent_at: 1 });
+
 /** Short-lived hand-off between the OAuth callback and the Page picker. */
 const pendingSchema = new Schema(
   {
@@ -163,6 +233,8 @@ const SocialConnection = register("social_connection", connectionSchema);
 const SocialConversation = register("social_conversation", conversationSchema);
 const SocialMessage = register("social_message", messageSchema);
 const SocialOAuthPending = register("social_oauth_pending", pendingSchema);
+const SocialCommentThread = register("social_comment_thread", commentThreadSchema);
+const SocialComment = register("social_comment", commentSchema);
 
 module.exports = {
   PLATFORMS,
@@ -170,4 +242,6 @@ module.exports = {
   SocialConversation,
   SocialMessage,
   SocialOAuthPending,
+  SocialCommentThread,
+  SocialComment,
 };

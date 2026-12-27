@@ -1,7 +1,8 @@
-# Social inbox (Facebook Messenger + Instagram Direct)
+# Social inbox (Facebook Messenger, Instagram Direct and post comments)
 
 A company-scoped inbox for Facebook Page Messenger conversations and Instagram
-Direct conversations of an Instagram Professional account linked to that Page.
+Direct conversations of an Instagram Professional account linked to that Page,
+plus comments on that Page's posts and that Instagram account's media.
 Official Meta Graph API only.
 
 Code: `src/socialInbox/` (mounted at `/api/social-inbox` in `routes/api.js`).
@@ -16,21 +17,30 @@ Permission module key: `social-inbox`.
      e.g. `https://pos.example.com/pos_admin/api/social-inbox/callback`
      (local: `http://localhost:8000/api/social-inbox/callback`; Meta allows `localhost` in development mode).
    - Optional: create a Login configuration with the permissions below and put its id in `META_LOGIN_CONFIG_ID`.
+     When `META_LOGIN_CONFIG_ID` is set, the configuration decides the permissions, not the code:
+     it **must** also include `pages_read_user_content`, `pages_manage_engagement` and
+     `instagram_manage_comments`, or comments will not load and replies will fail.
 3. Add **Messenger** → Webhooks for the **Page** object:
    - Callback URL: `https://<api-origin>/pos_admin/api/social-inbox/webhook`
    - Verify token: the value of `META_VERIFY_TOKEN`
-   - Fields: `messages`, `messaging_postbacks`, `message_deliveries`, `message_reads`, `message_echoes`
+   - Fields: `messages`, `messaging_postbacks`, `message_deliveries`, `message_reads`, `message_echoes`, `feed`
 4. Add **Instagram** (Messenger API for Instagram) → Webhooks for the **Instagram** object,
-   same callback URL and verify token, field `messages` (plus `messaging_postbacks`, `message_reactions` optional).
+   same callback URL and verify token, fields `messages` and `comments` (plus `messaging_postbacks`, `message_reactions` optional).
 5. In the Instagram app settings, the account must be **Professional** and linked to the Page,
    and *Allow access to messages* must be on (Instagram app → Settings → Privacy → Messages → Connected tools).
 
 The backend subscribes each connected Page to the app (`POST /{page-id}/subscribed_apps`) when it connects.
 
+**After deploying comment support, every existing Page must be reconnected** (Social inbox →
+Settings → Reconnect) so it grants the new permissions and is re-subscribed with `feed`.
+Connections saved before this have `features_version < 2`; `GET /status` reports them with
+`needs_reconnect: true` and the settings page shows a banner.
+
 ### Permissions
 
 `pages_show_list`, `pages_manage_metadata`, `pages_messaging`, `pages_read_engagement`,
-`business_management`, `instagram_basic`, `instagram_manage_messages`.
+`business_management`, `instagram_basic`, `instagram_manage_messages`,
+`pages_read_user_content`, `pages_manage_engagement`, `instagram_manage_comments` (comments).
 
 In **development mode** only people with a role on the app (admin/developer/tester) and
 their Pages work. Real customers need **Advanced Access** for each permission through
@@ -72,6 +82,10 @@ Authenticated (Bearer token, company from the token):
 | GET | `/api/social-inbox/conversations/:id/messages?page=&limit=` | Oldest first within the page |
 | POST | `/api/social-inbox/conversations/:id/reply` | JSON `{ text, attachment: { url } }` or multipart `text` + `file` (Messenger only) |
 | POST | `/api/social-inbox/conversations/:id/read` | Clears the unread count |
+| GET | `/api/social-inbox/comments?platform=messenger\|instagram&search=&page=&limit=` | Comment threads (one per top-level comment), with `unread` totals |
+| GET | `/api/social-inbox/comments/:id` | `{ thread, data: [comments oldest first] }` |
+| POST | `/api/social-inbox/comments/:id/reply` | `{ text }` — public reply on the top-level comment |
+| POST | `/api/social-inbox/comments/:id/read` | Clears the thread's unread count |
 
 Public (allowlisted in `middlewares/auth.js`):
 
@@ -86,6 +100,8 @@ Public (allowlisted in `middlewares/auth.js`):
 - `social_connection` — one row per company + Page (unique). Encrypted `page_access_token` (`select: false`).
 - `social_conversation` — unique per company + connection + platform + customer id (PSID / IGSID), and per company + platform + Meta conversation id.
 - `social_message` — unique per company + Meta message id, so webhook, echo and sync never duplicate.
+- `social_comment_thread` — one per top-level post comment, unique per company + platform + Meta comment id. `platform: messenger` means a Facebook Page post.
+- `social_comment` — the top-level comment and its replies, unique per company + Meta comment id. Our own top-level comments are ignored; our own replies are stored under threads we track.
 - `social_oauth_pending` — encrypted user token while the shopkeeper picks a Page; TTL 15 min.
 
 Disconnect keeps history but hides it from the inbox and clears the token.
@@ -96,6 +112,11 @@ Replies use `messaging_type: RESPONSE`. Meta allows them only within 24 hours of
 customer's last message. The API returns `can_reply` / `reply_window_ends_at` per conversation,
 refuses late replies with `422 reply_window_closed`, and maps Meta's window errors to the same code.
 Failed sends are stored with `status: failed` and Meta's error message.
+
+Comment replies are **public** and have no 24-hour window. Facebook: `POST /{comment-id}/comments`;
+Instagram: `POST /{ig-comment-id}/replies`, always on the thread's top-level comment.
+Sync imports the comments of the 10 most recent posts / media (25 comments and 25 replies each).
+Permission errors return `code: comment_permission_missing` with a reconnect hint.
 
 ## Local test
 

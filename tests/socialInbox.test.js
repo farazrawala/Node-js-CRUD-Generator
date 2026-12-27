@@ -18,10 +18,24 @@ const {
   verifyWebhookSignature,
   verifyWebhookHandshake,
 } = require("../src/socialInbox/signatures");
-const { mapWebhookMessage, mapGraphMessage, isStatusForward, replyWindow } = require("../src/socialInbox/mappers");
+const {
+  mapWebhookMessage,
+  mapGraphMessage,
+  isStatusForward,
+  replyWindow,
+  mapFacebookCommentChange,
+  mapInstagramCommentChange,
+} = require("../src/socialInbox/mappers");
+const comments = require("../src/socialInbox/comments");
 const graph = require("../src/socialInbox/graph");
 const service = require("../src/socialInbox/service");
-const { SocialConnection, SocialConversation, SocialMessage } = require("../src/socialInbox/models");
+const {
+  SocialConnection,
+  SocialConversation,
+  SocialMessage,
+  SocialCommentThread,
+  SocialComment,
+} = require("../src/socialInbox/models");
 
 const SECRET = process.env.META_APP_SECRET;
 const COMPANY_A = new mongoose.Types.ObjectId("64b00000000000000000000a");
@@ -98,6 +112,58 @@ test("Meta window errors become a clear reply_window_closed error", () => {
   assert.equal(error.status, 422);
 });
 
+function fbCommentChange({ id = "post1_c1", parent = "111_post1", from = { id: "555", name: "Sara" }, message = "Price?", verb = "add" } = {}) {
+  return {
+    field: "feed",
+    value: {
+      item: "comment",
+      verb,
+      comment_id: id,
+      parent_id: parent,
+      post_id: "111_post1",
+      from,
+      message,
+      created_time: 1700000000,
+      post: { message: "New arrivals" },
+    },
+  };
+}
+
+function igCommentChange({ id = "igc1", parent, from = { id: "777", username: "ali.k" }, text = "Size?" } = {}) {
+  return { field: "comments", value: { id, text, from, media: { id: "media1" }, ...(parent ? { parent_id: parent } : {}) } };
+}
+
+test("facebook feed comment webhooks map to threads and replies", () => {
+  const own = new Set([PAGE_ID, IG_ID]);
+  const top = mapFacebookCommentChange(fbCommentChange(), own);
+  assert.equal(top.platform, "messenger");
+  assert.equal(top.is_reply, false);
+  assert.equal(top.root_comment_id, "post1_c1");
+  assert.equal(top.direction, "inbound");
+  assert.equal(top.author_name, "Sara");
+  assert.equal(top.sent_at.getTime(), 1700000000 * 1000);
+  assert.equal(top.post_snippet, "New arrivals");
+  const ours = mapFacebookCommentChange(fbCommentChange({ id: "post1_c2", parent: "post1_c1", from: { id: PAGE_ID, name: "Shop" } }), own);
+  assert.equal(ours.is_reply, true);
+  assert.equal(ours.root_comment_id, "post1_c1");
+  assert.equal(ours.direction, "outbound");
+  assert.equal(mapFacebookCommentChange({ field: "feed", value: { item: "reaction", verb: "add" } }, own), null);
+  assert.equal(mapFacebookCommentChange(fbCommentChange({ verb: "remove" }), own).deleted, true);
+});
+
+test("instagram comment webhooks map to threads and replies", () => {
+  const own = new Set([PAGE_ID, IG_ID]);
+  const top = mapInstagramCommentChange(igCommentChange(), own);
+  assert.equal(top.platform, "instagram");
+  assert.equal(top.root_comment_id, "igc1");
+  assert.equal(top.post_id, "media1");
+  assert.equal(top.author_name, "ali.k");
+  const reply = mapInstagramCommentChange(igCommentChange({ id: "igc2", parent: "igc1", from: { id: IG_ID, username: "shop" } }), own);
+  assert.equal(reply.root_comment_id, "igc1");
+  assert.equal(reply.direction, "outbound");
+  assert.equal(mapInstagramCommentChange({ field: "mentions", value: {} }, own), null);
+});
+
 // ---- database ------------------------------------------------------------
 
 const MONGO_URI = process.env.SOCIAL_INBOX_TEST_MONGO_URI || "mongodb://127.0.0.1:27017/social_inbox_unit_test";
@@ -107,7 +173,13 @@ test.before(async () => {
   try {
     await mongoose.connect(MONGO_URI, { serverSelectionTimeoutMS: 2000 });
     await mongoose.connection.db.dropDatabase();
-    await Promise.all([SocialConnection.syncIndexes(), SocialConversation.syncIndexes(), SocialMessage.syncIndexes()]);
+    await Promise.all([
+      SocialConnection.syncIndexes(),
+      SocialConversation.syncIndexes(),
+      SocialMessage.syncIndexes(),
+      SocialCommentThread.syncIndexes(),
+      SocialComment.syncIndexes(),
+    ]);
     dbReady = true;
   } catch {
     dbReady = false;
@@ -125,7 +197,13 @@ test.after(async () => {
 function dbTest(name, fn) {
   test(name, async (t) => {
     if (!dbReady) return t.skip(`MongoDB not reachable at ${MONGO_URI}`);
-    await Promise.all([SocialConnection.deleteMany({}), SocialConversation.deleteMany({}), SocialMessage.deleteMany({})]);
+    await Promise.all([
+      SocialConnection.deleteMany({}),
+      SocialConversation.deleteMany({}),
+      SocialMessage.deleteMany({}),
+      SocialCommentThread.deleteMany({}),
+      SocialComment.deleteMany({}),
+    ]);
     return fn(t);
   });
 }
@@ -242,6 +320,88 @@ dbTest("disconnect disables the connection and clears its token", async () => {
   const list = await service.listConversations(COMPANY_A, {});
   assert.equal(list.data.length, 0);
   await assert.rejects(service.disconnect(COMPANY_B), (error) => error.status === 404);
+});
+
+dbTest("comment webhooks and sync dedupe; own top-level comments are ignored", async () => {
+  await seedConnection(COMPANY_A);
+  const fbBody = { object: "page", entry: [{ id: PAGE_ID, time: Date.now(), changes: [fbCommentChange()] }] };
+  await service.ingestWebhook(fbBody);
+  await service.ingestWebhook(fbBody);
+  await service.ingestWebhook({ object: "page", entry: [{ id: PAGE_ID, changes: [fbCommentChange({ id: "post1_own", parent: "111_post1", from: { id: PAGE_ID } })] }] });
+  await service.ingestWebhook({ object: "instagram", entry: [{ id: IG_ID, time: Date.now(), changes: [igCommentChange()] }] });
+  assert.equal(await SocialCommentThread.countDocuments(), 2);
+  assert.equal(await SocialComment.countDocuments(), 2);
+  const fbThread = await SocialCommentThread.findOne({ platform: "messenger" });
+  assert.equal(fbThread.unread_count, 1);
+  assert.equal(fbThread.comment_text, "Price?");
+
+  fakeFetch((url) => {
+    if (url.includes(`/${PAGE_ID}/posts`)) {
+      return { data: [{ id: "111_post1", message: "New arrivals", comments: { data: [
+        { id: "post1_c1", message: "Price?", from: { id: "555", name: "Sara" }, created_time: "2023-11-14T22:13:20+0000",
+          comments: { data: [{ id: "post1_c9", message: "1500", from: { id: PAGE_ID, name: "Shop" }, created_time: "2023-11-14T23:00:00+0000" }] } },
+      ] } }] };
+    }
+    if (url.includes(`/${IG_ID}/media`)) {
+      return { data: [{ id: "media1", caption: "Drop", comments: { data: [{ id: "igc1", text: "Size?", username: "ali.k", from: { id: "777", username: "ali.k" } }] } }] };
+    }
+    return { data: [] };
+  });
+  await service.syncCompany(COMPANY_A);
+  await service.syncCompany(COMPANY_A);
+  assert.equal(await SocialCommentThread.countDocuments(), 2);
+  assert.equal(await SocialComment.countDocuments(), 3);
+  assert.equal((await SocialCommentThread.findOne({ platform: "instagram" })).post_snippet, "Drop");
+  const list = await comments.listCommentThreads(COMPANY_A, { platform: "messenger" });
+  assert.equal(list.data.length, 1);
+  assert.equal(list.data[0].last_direction, "outbound");
+});
+
+dbTest("comment replies post publicly with the company token and stay tenant-scoped", async () => {
+  await seedConnection(COMPANY_A, "PAGE-TOKEN-A");
+  await service.ingestWebhook({ object: "page", entry: [{ id: PAGE_ID, changes: [fbCommentChange()] }] });
+  await service.ingestWebhook({ object: "instagram", entry: [{ id: IG_ID, changes: [igCommentChange()] }] });
+  const fbThread = await SocialCommentThread.findOne({ platform: "messenger" });
+  const igThread = await SocialCommentThread.findOne({ platform: "instagram" });
+  // An old comment: no 24-hour window applies.
+  await SocialComment.updateMany({}, { $set: { sent_at: new Date(Date.now() - 10 * 86400e3) } });
+
+  let calls = fakeFetch(() => ({ id: "post1_r1" }));
+  const fb = await comments.replyToComment(COMPANY_A, fbThread._id, { text: "Rs 1500" });
+  assert.equal(fb.comment.status, "sent");
+  assert.equal(fb.comment.meta_comment_id, "post1_r1");
+  assert.match(calls[0].url, /\/post1_c1\/comments\?access_token=PAGE-TOKEN-A/);
+  assert.equal(JSON.parse(calls[0].init.body).message, "Rs 1500");
+
+  calls = fakeFetch(() => ({ id: "igr1" }));
+  const ig = await comments.replyToComment(COMPANY_A, igThread._id, { text: "M and L" });
+  assert.equal(ig.comment.meta_comment_id, "igr1");
+  assert.match(calls[0].url, /\/igc1\/replies\?access_token=PAGE-TOKEN-A/);
+
+  // Webhook echo of our reply is not stored twice.
+  await service.ingestWebhook({ object: "page", entry: [{ id: PAGE_ID, changes: [fbCommentChange({ id: "post1_r1", parent: "post1_c1", from: { id: PAGE_ID }, message: "Rs 1500" })] }] });
+  assert.equal(await SocialComment.countDocuments({ direction: "outbound" }), 2);
+
+  calls = fakeFetch(() => ({ id: "leak" }));
+  await assert.rejects(comments.replyToComment(COMPANY_B, fbThread._id, { text: "x" }), (e) => e.status === 404);
+  await assert.rejects(comments.getCommentThread(COMPANY_B, fbThread._id), (e) => e.status === 404);
+  await assert.rejects(comments.markCommentRead(COMPANY_B, fbThread._id), (e) => e.status === 404);
+  assert.equal((await comments.listCommentThreads(COMPANY_B, {})).data.length, 0);
+  assert.equal(calls.length, 0);
+
+  const read = await comments.markCommentRead(COMPANY_A, fbThread._id);
+  assert.equal(read.unread_count, 0);
+});
+
+dbTest("a failed comment reply is stored as failed", async () => {
+  await seedConnection(COMPANY_A);
+  await service.ingestWebhook({ object: "page", entry: [{ id: PAGE_ID, changes: [fbCommentChange()] }] });
+  const thread = await SocialCommentThread.findOne();
+  fakeFetch(() => ({ error: { code: 200, message: "(#200) Permissions error" } }));
+  await assert.rejects(
+    comments.replyToComment(COMPANY_A, thread._id, { text: "hi" }),
+    (e) => e.code === "comment_permission_missing" && e.failedComment?.status === "failed",
+  );
 });
 
 // ---- HTTP: webhook routes -----------------------------------------------

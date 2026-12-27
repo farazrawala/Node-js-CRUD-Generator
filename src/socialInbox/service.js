@@ -8,6 +8,7 @@ const mongoose = require("mongoose");
 const {
   OAUTH_SCOPES,
   PAGE_SUBSCRIBED_FIELDS,
+  CONNECTION_FEATURES_VERSION,
   env,
   graphVersion,
   assertConfigured,
@@ -27,12 +28,15 @@ const {
   mapGraphMessage,
   customerParticipant,
   mapWebhookMessage,
+  mapFacebookCommentChange,
+  mapInstagramCommentChange,
   presentConnection,
   presentConversation,
   presentMessage,
   replyWindow,
 } = require("./mappers");
 const { upsertConversation, upsertMessage, touchConversation, isDuplicateKey } = require("./store");
+const comments = require("./comments");
 
 const PENDING_TTL_MS = 15 * 60 * 1000;
 
@@ -150,6 +154,8 @@ async function savePageConnection({ companyId, userId, facebookUserId, page, tok
   );
   try {
     await subscribePage(summary.id, page.access_token);
+    connection.features_version = CONNECTION_FEATURES_VERSION;
+    await connection.save();
   } catch (error) {
     warn("subscribe page", error);
     connection.last_error = `Webhook subscription failed: ${error.message}`;
@@ -397,6 +403,12 @@ async function syncConnection(companyId, connectionId, options = {}) {
       if (Number(error.meta?.code) === 190) connection.status = "error";
     }
   }
+  // Post comments. A missing comment permission must not break message sync.
+  if (connection.status !== "error") {
+    const commentSync = await comments.syncComments(connection, token);
+    result.comments = commentSync.result;
+    errors.push(...commentSync.errors);
+  }
   connection.last_sync_at = new Date();
   connection.last_error = errors.join(" | ").slice(0, 1000);
   if (!errors.length && connection.status === "error") connection.status = "connected";
@@ -541,6 +553,25 @@ async function ingestWebhook(body, isTrusted = async () => true) {
       if (await isTrusted(connection.company_id)) trusted.push(connection);
     }
     if (!trusted.length) continue;
+    const ownIds = new Set(
+      [trusted[0].page_id, trusted[0].instagram_business_account_id].filter(Boolean).map(String),
+    );
+    ownIds.add(entryId);
+    for (const change of entry.changes || []) {
+      const data =
+        object === "instagram"
+          ? mapInstagramCommentChange(change, ownIds)
+          : mapFacebookCommentChange(change, ownIds);
+      if (!data) continue;
+      for (const connection of trusted) {
+        try {
+          await comments.ingestCommentChange(connection, data);
+          handled += 1;
+        } catch (error) {
+          warn("webhook comment", error);
+        }
+      }
+    }
     for (const event of entry.messaging || []) {
       for (const connection of trusted) {
         try {
@@ -787,6 +818,7 @@ module.exports = {
   getPendingPages,
   connectPendingPage,
   savePageConnection,
+  loadConnectionWithToken,
   disconnect,
   syncConnection,
   syncCompany,

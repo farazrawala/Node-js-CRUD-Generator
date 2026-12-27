@@ -11,6 +11,7 @@ const { coalesceObjectId } = require("../../utils/modelHelper");
 const { env, frontendUrl } = require("./config");
 const { verifyWebhookSignature, verifyWebhookHandshake } = require("./signatures");
 const service = require("./service");
+const comments = require("./comments");
 const { anyAppSecret, appCredentials, getAppSettings, saveAppSettings } = require("./appCredentials");
 
 const router = express.Router();
@@ -46,7 +47,12 @@ function wrap(handler) {
     try {
       await handler(req, res);
     } catch (error) {
-      sendError(res, error, { data: error.failedMessage ? { messages: [error.failedMessage] } : null });
+      const data = error.failedMessage
+        ? { messages: [error.failedMessage] }
+        : error.failedComment
+          ? { comment: error.failedComment }
+          : null;
+      sendError(res, error, { data });
     }
   };
 }
@@ -235,6 +241,43 @@ router.post(
   "/conversations/:id/read",
   wrap(async (req, res) => {
     const data = await service.markRead(companyIdFromRequest(req), req.params.id);
+    res.json({ success: true, message: "Marked as read.", data });
+  }),
+);
+
+// ---- post comments ---------------------------------------------------------
+
+router.get(
+  "/comments",
+  wrap(async (req, res) => {
+    const result = await comments.listCommentThreads(companyIdFromRequest(req), req.query);
+    res.json({ success: true, message: "Comments", ...result });
+  }),
+);
+
+router.get(
+  "/comments/:id",
+  wrap(async (req, res) => {
+    const result = await comments.getCommentThread(companyIdFromRequest(req), req.params.id);
+    res.json({ success: true, message: "Comment thread", ...result });
+  }),
+);
+
+router.post(
+  "/comments/:id/reply",
+  wrap(async (req, res) => {
+    const data = await comments.replyToComment(companyIdFromRequest(req), req.params.id, {
+      text: req.body?.text,
+      userId: userIdFromRequest(req),
+    });
+    res.json({ success: true, message: "Public reply posted.", data });
+  }),
+);
+
+router.post(
+  "/comments/:id/read",
+  wrap(async (req, res) => {
+    const data = await comments.markCommentRead(companyIdFromRequest(req), req.params.id);
     res.json({ success: true, message: "Marked as read.", data });
   }),
 );

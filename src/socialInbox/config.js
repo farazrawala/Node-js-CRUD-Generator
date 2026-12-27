@@ -12,6 +12,10 @@ const OAUTH_SCOPES = [
   "business_management",
   "instagram_basic",
   "instagram_manage_messages",
+  // Post comments (Facebook feed + Instagram media).
+  "pages_read_user_content",
+  "pages_manage_engagement",
+  "instagram_manage_comments",
 ];
 
 /** Page webhook fields the app subscribes each connected Page to. */
@@ -21,7 +25,16 @@ const PAGE_SUBSCRIBED_FIELDS = [
   "message_deliveries",
   "message_reads",
   "message_echoes",
+  // Facebook Page post comments. Instagram "comments" is subscribed on the
+  // app's Instagram webhook product and is delivered through this Page link.
+  "feed",
 ];
+
+/**
+ * Bumped whenever a Page needs new permissions or webhook fields. A connection
+ * saved under an older version must be reconnected. 2 = post comments.
+ */
+const CONNECTION_FEATURES_VERSION = 2;
 
 const REPLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -71,6 +84,7 @@ function missingConfig({ appId, appSecret } = {}) {
 module.exports = {
   OAUTH_SCOPES,
   PAGE_SUBSCRIBED_FIELDS,
+  CONNECTION_FEATURES_VERSION,
   REPLY_WINDOW_MS,
   env,
   graphVersion,

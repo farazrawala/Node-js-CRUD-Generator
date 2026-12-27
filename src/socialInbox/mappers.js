@@ -3,7 +3,7 @@
  * @module src/socialInbox/mappers
  */
 
-const { REPLY_WINDOW_MS } = require("./config");
+const { REPLY_WINDOW_MS, CONNECTION_FEATURES_VERSION } = require("./config");
 
 const STATUS_RANK = { sending: 0, sent: 1, delivered: 2, read: 3 };
 
@@ -160,6 +160,8 @@ function presentConnection(row) {
     connected_at: row.connected_at || null,
     last_sync_at: row.last_sync_at || null,
     last_error: row.last_error || "",
+    comments_enabled: Number(row.features_version || 0) >= CONNECTION_FEATURES_VERSION,
+    needs_reconnect: Number(row.features_version || 0) < CONNECTION_FEATURES_VERSION,
   };
 }
 
@@ -199,8 +201,144 @@ function presentMessage(row) {
   };
 }
 
+// ---- post comments -------------------------------------------------------
+
+/** Webhook times come in Unix seconds; Graph reads in ISO strings. */
+function commentDate(value) {
+  if (typeof value === "number" || /^\d+$/.test(String(value || ""))) {
+    const n = Number(value);
+    return new Date(n < 1e12 ? n * 1000 : n);
+  }
+  return toDate(value);
+}
+
+function commentRow({ platform, id, parentId, postId, text, from, createdAt, ownIds, deleted }) {
+  if (!id) return null;
+  const authorId = String(from?.id || "");
+  const outbound = Boolean(authorId) && ownIds.has(authorId);
+  const parent = String(parentId || "");
+  const post = String(postId || "");
+  // A Facebook top-level comment names the post as its parent.
+  const isReply = Boolean(parent) && parent !== post;
+  return {
+    platform,
+    meta_comment_id: String(id),
+    parent_comment_id: isReply ? parent : "",
+    root_comment_id: isReply ? parent : String(id),
+    is_reply: isReply,
+    post_id: post,
+    direction: outbound ? "outbound" : "inbound",
+    text: String(text || ""),
+    author_id: authorId,
+    author_name: String(from?.name || from?.username || ""),
+    sent_at: commentDate(createdAt),
+    status: deleted ? "deleted" : outbound ? "sent" : "received",
+    deleted: Boolean(deleted),
+  };
+}
+
+/**
+ * Facebook Page webhook `changes[]` item with field "feed".
+ * Returns null for anything that is not a comment add/edit/remove.
+ */
+function mapFacebookCommentChange(change, ownIds) {
+  if (change?.field !== "feed") return null;
+  const value = change.value || {};
+  if (value.item !== "comment" || !value.comment_id) return null;
+  if (!["add", "edited", "remove"].includes(value.verb)) return null;
+  const row = commentRow({
+    platform: "messenger",
+    id: value.comment_id,
+    parentId: value.parent_id,
+    postId: value.post_id,
+    text: value.message,
+    from: value.from,
+    createdAt: value.created_time,
+    ownIds,
+    deleted: value.verb === "remove",
+  });
+  if (row) row.post_snippet = String(value.post?.message || "").slice(0, 300);
+  if (row) row.post_permalink = String(value.post?.permalink_url || "");
+  return row;
+}
+
+/** Instagram webhook `changes[]` item with field "comments". */
+function mapInstagramCommentChange(change, ownIds) {
+  if (change?.field !== "comments") return null;
+  const value = change.value || {};
+  return commentRow({
+    platform: "instagram",
+    id: value.id,
+    parentId: value.parent_id,
+    postId: value.media?.id,
+    text: value.text,
+    from: value.from,
+    createdAt: value.timestamp || value.created_time || Date.now(),
+    ownIds,
+  });
+}
+
+/** Graph comment from /{post}/comments (Facebook) or /{media}?fields=comments (Instagram). */
+function mapGraphComment(platform, raw, { postId, parentId, ownIds }) {
+  if (!raw?.id) return null;
+  const from =
+    raw.from || (raw.username ? { id: raw.from?.id || "", username: raw.username } : null);
+  return commentRow({
+    platform,
+    id: raw.id,
+    parentId: parentId || "",
+    postId,
+    text: platform === "instagram" ? raw.text : raw.message,
+    from,
+    createdAt: raw.created_time || raw.timestamp,
+    ownIds,
+  });
+}
+
+function presentCommentThread(row) {
+  return {
+    id: String(row._id),
+    connection_id: String(row.connection_id),
+    platform: row.platform,
+    meta_comment_id: row.meta_comment_id,
+    post_id: row.post_id || "",
+    post_snippet: row.post_snippet || "",
+    post_permalink: row.post_permalink || "",
+    commenter_id: row.commenter_id || "",
+    commenter_name: row.commenter_name || "",
+    comment_text: row.comment_text || "",
+    last_text: row.last_text || "",
+    last_at: row.last_at || null,
+    last_direction: row.last_direction || "",
+    unread_count: row.unread_count || 0,
+    // Comment replies are public and have no 24-hour window.
+    can_reply: true,
+  };
+}
+
+function presentComment(row) {
+  return {
+    id: String(row._id),
+    thread_id: String(row.thread_id),
+    platform: row.platform,
+    meta_comment_id: row.meta_comment_id || "",
+    parent_comment_id: row.parent_comment_id || "",
+    direction: row.direction,
+    text: row.text || "",
+    author_name: row.author_name || "",
+    sent_at: row.sent_at,
+    status: row.status,
+    error_message: row.error_message || "",
+  };
+}
+
 module.exports = {
   STATUS_RANK,
+  mapFacebookCommentChange,
+  mapInstagramCommentChange,
+  mapGraphComment,
+  presentCommentThread,
+  presentComment,
   mapAttachments,
   previewText,
   mapGraphMessage,

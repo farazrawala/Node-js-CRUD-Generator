@@ -24,6 +24,7 @@ const {
   fromProviderMessage,
 } = require("../couriers/errors");
 const { loadOrderContext } = require("../utils/orderContextLoader");
+const { assertCourierBookingLanguage } = require("../utils/courierBookingLanguage");
 const {
   decryptProviderSecrets,
 } = require("../utils/encryptCredentials");
@@ -449,6 +450,7 @@ async function createShipment(orderId, options = {}) {
   const order = await loadOrderContext(orderId, {
     companyId: options.companyId,
   });
+  assertCourierBookingLanguage(order);
   const company = order.company;
   if (!company?._id) {
     throw new CourierError("Order company not found", {
