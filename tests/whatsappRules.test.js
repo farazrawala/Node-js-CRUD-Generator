@@ -133,7 +133,15 @@ describe("whatsapp-rules API", () => {
     docs.push(base(99999, { integration_id: storeB, courier_tracking_number: "", tags: ["incomplete_address"] }));
     docs.push(base(99998, { company_id: otherCompanyId, courier_tracking_number: "", tags: ["incomplete_address"] }));
     docs.push(base(99997, { deletedAt: new Date(), courier_tracking_number: "", tags: ["incomplete_address"] }));
+    docs[0].shipment = 250;
+    docs[0].total_amount = 2249;
     await Order.collection.insertMany(docs);
+    const OrderItem = require("../models/order_item");
+    await OrderItem.collection.insertMany([
+      { company_id: companyId, order_id: docs[0]._id, name: "Little Diva Hooded Long Coat - Pink [7-8 years]", qty: 1, price: 1999, subtotal: 1999, status: "active", deletedAt: null, createdAt: new Date(1) },
+      { company_id: companyId, order_id: docs[0]._id, name: "Removed line", qty: 1, price: 5, subtotal: 5, status: "active", deletedAt: new Date(), createdAt: new Date(2) },
+      { company_id: otherCompanyId, order_id: docs[0]._id, name: "Other company line", qty: 9, price: 1, subtotal: 9, status: "active", deletedAt: null, createdAt: new Date(3) },
+    ]);
   });
 
   after(async () => {
@@ -189,6 +197,23 @@ describe("whatsapp-rules API", () => {
     assert.equal(d.preview[0].trackingId, "");
     assert.equal(typeof d.preview[0].orderTotal, "number");
     assert.deepEqual(d.preview[0].tags, ["incomplete_address"]);
+  });
+
+  it("includes product lines and delivery for {order_details}", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const res = await call(ctrl.preview, { ...sampleRule(), previewLimit: 2 });
+    const [first, second] = res.body.data.preview;
+    assert.deepEqual(first.items, [
+      { name: "Little Diva Hooded Long Coat - Pink [7-8 years]", quantity: 1, price: 1999, lineTotal: 1999 },
+    ]);
+    assert.equal(first.deliveryCharge, 250);
+    assert.equal(first.orderTotal, 2249);
+    assert.deepEqual(second.items, []);
+    assert.equal(second.deliveryCharge, null);
+    const page = await call(ctrl.recipients, { ...sampleRule(), limit: 1, afterId: "" });
+    assert.equal(page.body.data.recipients[0].items.length, 1);
+    const cursor = await call(ctrl.recipients, { ...sampleRule(), limit: 1, afterId: String(new mongoose.Types.ObjectId("000000000000000000000000")) });
+    assert.equal(cursor.body.data.recipients[0].items[0].quantity, 1);
   });
 
   it("sends for every matching order when dedupe is off", async (t) => {

@@ -47,6 +47,7 @@ const ORDER_FIELDS = {
   tracking_number: 1,
   tracking_id: 1,
   integration_id: 1,
+  shipment: 1,
 };
 
 function companyIdOf(req) {
@@ -190,13 +191,46 @@ async function scanRecipients(companyId, rule, { skip = 0, take = 0 } = {}) {
   return { total, skippedNoPhone, duplicates, ids };
 }
 
+/**
+ * Add each order's product lines (for {order_details}):
+ * items: [{ name, quantity, price, lineTotal }], in the order they were added.
+ */
+async function attachItems(companyId, recipients) {
+  if (!recipients.length) return recipients;
+  const ids = recipients
+    .map((r) => r.orderId)
+    .filter((id) => /^[a-f0-9]{24}$/i.test(id))
+    .map((id) => new mongoose.Types.ObjectId(id));
+  const OrderItem = mongoose.models.order_item || require("../models/order_item");
+  const rows = await OrderItem.find(
+    { company_id: companyId, order_id: { $in: ids }, deletedAt: null, status: { $ne: "inactive" } },
+    { order_id: 1, name: 1, qty: 1, price: 1, subtotal: 1 },
+  )
+    .sort({ createdAt: 1, _id: 1 })
+    .lean();
+  const byOrder = new Map();
+  for (const row of rows) {
+    const key = String(row.order_id);
+    if (!byOrder.has(key)) byOrder.set(key, []);
+    byOrder.get(key).push({
+      name: String(row.name || "").trim(),
+      quantity: Number(row.qty) || 0,
+      price: Number(row.price) || 0,
+      lineTotal: Number(row.subtotal ?? (Number(row.price) || 0) * (Number(row.qty) || 0)),
+    });
+  }
+  for (const r of recipients) r.items = byOrder.get(r.orderId) || [];
+  return recipients;
+}
+
 async function loadRecipients(req, companyId, ids) {
   if (!ids.length) return [];
   const [docs, stores] = await Promise.all([
     Order.find({ company_id: companyId, _id: { $in: ids } }, ORDER_FIELDS).sort({ _id: 1 }).lean(),
     companyStores(companyId),
   ]);
-  return pickRecipients(docs, { dedupeByPhone: false, storeNameOf: storeNameResolver(req, stores) }).recipients;
+  const list = pickRecipients(docs, { dedupeByPhone: false, storeNameOf: storeNameResolver(req, stores) }).recipients;
+  return attachItems(companyId, list);
 }
 
 async function preview(req, res) {
@@ -287,7 +321,7 @@ async function recipients(req, res) {
           total: scan.total,
           skip,
           limit,
-          recipients: picked.recipients,
+          recipients: await attachItems(companyId, picked.recipients),
           skippedNoPhone: picked.skippedNoPhone,
           lastId: docs.length ? String(docs[docs.length - 1]._id) : afterId,
           done: docs.length < limit,

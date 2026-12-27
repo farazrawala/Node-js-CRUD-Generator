@@ -186,6 +186,8 @@ function recipientFromOrder(order, storeName = "") {
     city: String(order.city || "").trim(),
     address: String(order.address || "").trim(),
     orderTotal: Number(order.total_amount) || 0,
+    // Delivery line for {order_details}; omitted when there is no charge.
+    deliveryCharge: Number(order.shipment) > 0 ? Number(order.shipment) : null,
     storeName,
     trackingId: trackingOf(order),
     tags: Array.isArray(order.tags) ? order.tags : [],
