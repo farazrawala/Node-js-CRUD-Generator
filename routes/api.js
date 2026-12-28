@@ -879,6 +879,38 @@ router.patch("/chat/rules/saved/:id", whatsappRulesCtrl.updateSaved);
 router.delete("/chat/rules/saved/:id", whatsappRulesCtrl.deleteSaved);
 router.post("/chat/rules/saved/:id/run", whatsappRulesCtrl.runSaved);
 
+// Email Marketing (SMTP connections, templates, campaigns) — company from the Bearer token.
+const emailMarketingCtrl = require("../controllers/email_marketing");
+const emailCampaignsCtrl = require("../controllers/email_marketing_campaigns");
+router.get("/email-marketing/smtp", emailMarketingCtrl.listSmtp);
+router.post("/email-marketing/smtp", emailMarketingCtrl.createSmtp);
+router.get("/email-marketing/smtp/:id", emailMarketingCtrl.getSmtp);
+router.patch("/email-marketing/smtp/:id", emailMarketingCtrl.updateSmtp);
+router.delete("/email-marketing/smtp/:id", emailMarketingCtrl.deleteSmtp);
+router.post("/email-marketing/smtp/:id/test", emailMarketingCtrl.testSmtp);
+router.get("/email-marketing/templates", emailMarketingCtrl.listTemplates);
+router.post("/email-marketing/templates", emailMarketingCtrl.createTemplate);
+router.get("/email-marketing/templates/:id", emailMarketingCtrl.getTemplate);
+router.patch("/email-marketing/templates/:id", emailMarketingCtrl.updateTemplate);
+router.delete("/email-marketing/templates/:id", emailMarketingCtrl.deleteTemplate);
+router.post("/email-marketing/templates/:id/preview", emailMarketingCtrl.previewTemplate);
+router.get("/email-marketing/sources", emailMarketingCtrl.sources);
+router.get("/email-marketing/tags", emailMarketingCtrl.tags);
+router.post("/email-marketing/preview", emailMarketingCtrl.preview);
+router.post("/email-marketing/recipients", emailMarketingCtrl.recipients);
+router.get("/email-marketing/campaigns", emailCampaignsCtrl.list);
+router.post("/email-marketing/campaigns", emailCampaignsCtrl.create);
+router.get("/email-marketing/campaigns/:id", emailCampaignsCtrl.get);
+router.patch("/email-marketing/campaigns/:id", emailCampaignsCtrl.update);
+router.delete("/email-marketing/campaigns/:id", emailCampaignsCtrl.remove);
+router.post("/email-marketing/campaigns/:id/preview", emailCampaignsCtrl.preview);
+router.post("/email-marketing/campaigns/:id/send", emailCampaignsCtrl.send);
+router.post("/email-marketing/campaigns/:id/pause", emailCampaignsCtrl.pause);
+router.post("/email-marketing/campaigns/:id/cancel", emailCampaignsCtrl.cancel);
+router.get("/email-marketing/campaigns/:id/logs", emailCampaignsCtrl.logs);
+// Starts due scheduled campaigns and resumes senders stopped by a restart.
+require("../utils/emailMarketingSender").startScheduler();
+
 // WhatsApp Automation (flow builder, logs, settings) — company from the Bearer token
 router.get("/wa-automation/flows", waAutomationCtrl.listFlows);
 router.post("/wa-automation/flows", waAutomationCtrl.createFlow);
