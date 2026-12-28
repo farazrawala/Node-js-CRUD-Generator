@@ -21,7 +21,7 @@ const {
   toObjectId,
 } = require("../utils/emailMarketingFields");
 const { clampInt, fail, handler } = require("../utils/emailMarketingHttp");
-const { previewRule } = require("../utils/emailMarketingAudience");
+const { emailBrandingOf, previewRule } = require("../utils/emailMarketingAudience");
 const sender = require("../utils/emailMarketingSender");
 
 const EDITABLE = ["draft", "scheduled", "paused"];
@@ -168,7 +168,11 @@ const preview = handler("campaign preview", async (req, res, { companyId }) => {
     { $set: { lastCount: result.total } },
     { new: true },
   ).lean();
-  return res.json({ success: true, data: { campaign: presentCampaign(doc), preview: result } });
+  const branding = await emailBrandingOf(companyId, rule, req).catch(() => ({ logoUrl: "" }));
+  return res.json({
+    success: true,
+    data: { campaign: presentCampaign(doc), preview: { ...result, storeLogo: branding.logoUrl, storeName: branding.storeName } },
+  });
 });
 
 const send = handler("campaign send", async (req, res, { companyId, userId }) => {

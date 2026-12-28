@@ -6544,11 +6544,11 @@ async function findTopSellingProducts(req, res) {
         {
           $lookup: {
             from: "products",
-            localField: "_id",
-            foreignField: "_id",
+            let: { lkId: "$_id" },
             pipeline: [
               {
                 $match: {
+                  $expr: { $eq: ["$_id", "$$lkId"] },
                   company_id: cid,
                   status: "active",
                   deletedAt: null,
@@ -6910,11 +6910,11 @@ async function findSalesByCategory(req, res) {
       {
         $lookup: {
           from: "products",
-          localField: "product_id",
-          foreignField: "_id",
+          let: { lkId: "$product_id" },
           pipeline: [
             {
               $match: {
+                $expr: { $eq: ["$_id", "$$lkId"] },
                 company_id: cid,
                 status: "active",
                 deletedAt: null,
@@ -6943,11 +6943,11 @@ async function findSalesByCategory(req, res) {
       {
         $lookup: {
           from: "categories",
-          localField: "_id",
-          foreignField: "_id",
+          let: { lkId: "$_id" },
           pipeline: [
             {
               $match: {
+                $expr: { $eq: ["$_id", "$$lkId"] },
                 company_id: cid,
                 deletedAt: null,
               },

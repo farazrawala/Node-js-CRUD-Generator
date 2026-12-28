@@ -21,7 +21,7 @@ const {
   presentTemplate,
   toObjectId,
 } = require("../utils/emailMarketingFields");
-const { companyNameOf, previewRule, recipientsPage } = require("../utils/emailMarketingAudience");
+const { companyNameOf, emailBrandingOf, previewRule, recipientsPage } = require("../utils/emailMarketingAudience");
 const sender = require("../utils/emailMarketingSender");
 
 const PREVIEW_LIMIT_MAX = 50;
@@ -177,7 +177,10 @@ const previewTemplate = handler("template preview", async (req, res, { companyId
     if (req.body?.[key] !== undefined && req.body[key] !== null) sample[key] = String(req.body[key]).slice(0, 500);
   }
   const companyName = String(req.user?.company_id?.company_name || "").trim() || (await companyNameOf(companyId));
-  return res.json({ success: true, data: renderEmail(doc, placeholderValues(sample, companyName)) });
+  const values = placeholderValues(sample, companyName);
+  const branding = await emailBrandingOf(companyId, {}, req).catch(() => ({ logoUrl: "", storeName: companyName }));
+  const layout = renderEmail(doc, values, { branding });
+  return res.json({ success: true, data: { ...renderEmail(doc, values), layout_html: layout.html, companyLogo: branding.logoUrl } });
 });
 
 // ---- campaign builder helpers ---------------------------------------------
@@ -204,14 +207,42 @@ async function sources(req, res) {
   const json = res.json.bind(res);
   res.json = (body) => {
     if (!body?.success || !body.data) return json(body);
-    return abandonedCheckoutSources(companyIdOfReq(req))
-      .then((extra) => json({ ...body, data: { ...body.data, abandonedCheckouts: extra } }))
+    const companyId = companyIdOfReq(req);
+    return Promise.all([abandonedCheckoutSources(companyId), sourceLogos(companyId, req)])
+      .then(([extra, logos]) =>
+        json({
+          ...body,
+          data: {
+            ...body.data,
+            stores: (body.data.stores || []).map((s) => ({ ...s, logo: logos.stores.get(String(s.id)) || "" })),
+            companyLogo: logos.companyLogo,
+            companyName: logos.companyName,
+            abandonedCheckouts: extra,
+          },
+        }),
+      )
       .catch((err) => {
         console.error("[email-marketing] checkout sources failed:", err?.message || err);
         return json(body);
       });
   };
   return whatsappRulesCtrl.sources(req, res);
+}
+
+/** Absolute logo URLs for the email layout preview: store images + company logo. */
+async function sourceLogos(companyId, req) {
+  const Integration = require("../models/integration");
+  const Company = require("../models/company");
+  const { absoluteAssetUrl } = require("../utils/emailMarketingLayout");
+  const [stores, company] = await Promise.all([
+    Integration.find({ company_id: companyId, deletedAt: null }, { image: 1 }).lean(),
+    Company.findById(companyId, { company_name: 1, company_logo: 1 }).lean(),
+  ]);
+  return {
+    stores: new Map(stores.map((s) => [String(s._id), absoluteAssetUrl(s.image, req)])),
+    companyLogo: absoluteAssetUrl(company?.company_logo, req),
+    companyName: String(company?.company_name || "").trim(),
+  };
 }
 
 function companyIdOfReq(req) {

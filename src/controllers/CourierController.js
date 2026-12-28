@@ -549,6 +549,8 @@ async function syncTracking(req, res) {
     const email = await emailTrackingSyncSummary(summary, {
       startedAt: new Date(started),
       durationMs: Date.now() - started,
+      trigger: "manual",
+      triggeredBy: req.user?.name || req.user?.email || null,
     });
     await createApplicationLog(req, {
       action: "sync courier",

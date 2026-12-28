@@ -1257,6 +1257,9 @@ modelSchema.statics.syncHeaderTotalsFromLineItems = async function (
   );
 };
 
+// Email Marketing triggers: order_created / tag_added / order_status_changed.
+require("../utils/emailTriggerHooks").attachOrderHooks(modelSchema);
+
 const MODEL = mongoose.model("order", modelSchema);
 
 MODEL.ORDER_STATUS_VALUES = ORDER_STATUS_VALUES;

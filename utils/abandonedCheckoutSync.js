@@ -215,6 +215,7 @@ async function upsertCheckout({ companyId, integrationId, userId = null }, mappe
     await AbandonedCheckout.updateOne(key, { $set: set }); // lost an insert race
   }
   const row = await AbandonedCheckout.findOne(key).lean();
+  if (created && row?.status === "open") require("./emailTriggerEngine").onCheckoutCreated(row);
   return { row, created, recovered };
 }
 

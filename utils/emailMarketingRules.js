@@ -138,6 +138,7 @@ function emailRecipientFromOrder(order, storeName = "") {
     trackingId: r.trackingId,
     tags: r.tags,
     ...(order.abandoned_at !== undefined ? { abandonedAt: order.abandoned_at } : {}),
+    ...(order.abandoned_checkout_url ? { checkoutUrl: String(order.abandoned_checkout_url) } : {}),
   };
 }
 
@@ -178,6 +179,7 @@ const PLACEHOLDERS = [
   "store_name",
   "tracking_id",
   "company_name",
+  "checkout_url",
 ];
 
 function escapeHtml(text) {
@@ -208,12 +210,13 @@ function placeholderValues(recipient = {}, companyName = "") {
     store_name: recipient.storeName ?? recipient.store_name ?? "",
     tracking_id: recipient.trackingId ?? recipient.tracking_id ?? "",
     company_name: recipient.company_name ?? companyName ?? "",
+    checkout_url: recipient.checkoutUrl ?? recipient.checkout_url ?? "",
   };
 }
 
 /** Replaces {placeholder}s. HTML values are escaped; unknown {words} stay as typed. */
 function fillPlaceholders(template, values, { html = false } = {}) {
-  return String(template ?? "").replace(/\{\s*([a-z_]+)\s*\}/gi, (whole, key) => {
+  return String(template ?? "").replace(/\{\{?\s*([a-z_]+)\s*\}?\}/gi, (whole, key) => {
     const name = key.toLowerCase();
     if (!PLACEHOLDERS.includes(name)) return whole;
     const value = String(values[name] ?? "");
@@ -239,13 +242,30 @@ function htmlToText(html) {
     .trim();
 }
 
-/** Renders subject/html/text for one recipient. */
-function renderEmail({ subject, html, text }, values) {
-  const body = fillPlaceholders(html, values, { html: true });
+/**
+ * Renders subject/html/text for one recipient. With `branding`
+ * ({ logoUrl, storeName }) the body (HTML or plain text) is wrapped in the
+ * branded layout, the same one the POS preview shows.
+ */
+function renderEmail({ subject, html, text }, values, { branding = null, showSubject = false } = {}) {
+  const filledSubject = fillPlaceholders(subject, values).replace(/[\r\n]+/g, " ").trim();
+  if (!branding) {
+    const body = fillPlaceholders(html, values, { html: true });
+    return { subject: filledSubject, html: body, text: text ? fillPlaceholders(text, values) : htmlToText(body) };
+  }
+  const layout = require("./emailMarketingLayout");
+  const plain = !layout.isHtmlBody(html);
+  const url = String(values.checkout_url || "");
+  const body = plain
+    ? layout.textToHtml(html, {
+        fill: (s) => fillPlaceholders(s, values, { html: true }),
+        checkoutUrl: /^https?:\/\//i.test(url) ? layout.escapeHtml(url) : "",
+      })
+    : fillPlaceholders(html, values, { html: true });
   return {
-    subject: fillPlaceholders(subject, values).replace(/[\r\n]+/g, " ").trim(),
-    html: body,
-    text: text ? fillPlaceholders(text, values) : htmlToText(body),
+    subject: filledSubject,
+    html: layout.wrapEmailHtml({ ...branding, storeName: values.store_name || branding.storeName, subject: filledSubject, bodyHtml: body, showSubject }),
+    text: text ? fillPlaceholders(text, values) : plain ? fillPlaceholders(html, values).trim() : htmlToText(body),
   };
 }
 

@@ -18,7 +18,7 @@ const EmailSmtp = require("../models/email_smtp");
 const { decryptSecret } = require("./emailMarketingCrypto");
 const AbandonedCheckout = require("../models/abandoned_checkout");
 const { isCheckoutSource, placeholderValues, renderEmail } = require("./emailMarketingRules");
-const { companyNameOf, scanRecipients, walkAudience } = require("./emailMarketingAudience");
+const { companyNameOf, emailBrandingOf, scanRecipients, walkAudience } = require("./emailMarketingAudience");
 
 const STALE_MS = 2 * 60 * 1000;
 const FATAL_CODES = new Set(["EAUTH", "ECONNECTION", "ETIMEDOUT", "ESOCKET", "EDNS", "ECONNREFUSED"]);
@@ -115,6 +115,7 @@ async function runCampaign(campaignId) {
 
     const rule = campaign.rule || {};
     const companyName = await companyNameOf(companyId);
+    const branding = await emailBrandingOf(companyId, rule).catch(() => ({ logoUrl: "", storeName: companyName }));
     const scan = await scanRecipients(companyId, rule);
     const done = await EmailCampaignLog.find({ campaign_id: campaign._id, company_id: companyId }, { email: 1, order_id: 1, status: 1 }).lean();
     const loggedEmails = new Set(done.filter((l) => l.email).map((l) => l.email));
@@ -172,7 +173,7 @@ async function runCampaign(campaignId) {
         }
       }
 
-      const message = renderEmail(campaign, placeholderValues(recipient, companyName));
+      const message = renderEmail(campaign, placeholderValues(recipient, companyName), { branding });
       try {
         const info = await transport.sendMail({
           from,
@@ -272,6 +273,9 @@ function startScheduler(everyMs = 30000) {
 }
 
 module.exports = {
+  fromHeader,
+  shortError,
+  transportFor,
   isRunning: (id) => running.has(String(id)),
   runCampaign,
   setDelayRange,

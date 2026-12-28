@@ -109,6 +109,7 @@ async function runOnce() {
   const mail = await emailTrackingSyncSummary(summary, {
     startedAt: new Date(started),
     durationMs: Date.now() - started,
+    trigger: "scheduled",
   });
   if (!mail.sent && mail.reason !== "disabled") {
     const detail =
