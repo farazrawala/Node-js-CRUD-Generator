@@ -91,6 +91,26 @@ async function testSmtp(smtp, to) {
   }
 }
 
+/** Sends one rendered email ({ subject, html, text }) as a test. Returns { ok, error }. */
+async function sendTestEmail(smtp, to, message) {
+  const transport = transportFor(smtp);
+  try {
+    await transport.sendMail({
+      from: fromHeader(smtp),
+      to,
+      replyTo: smtp.reply_to || undefined,
+      subject: `[Test] ${message.subject}`,
+      html: message.html,
+      text: message.text,
+    });
+    return { ok: true, error: "" };
+  } catch (err) {
+    return { ok: false, error: shortError(err) };
+  } finally {
+    if (typeof transport.close === "function") transport.close();
+  }
+}
+
 async function finish(campaignId, set) {
   await EmailCampaign.updateOne({ _id: campaignId, status: "sending" }, { $set: { ...set, heartbeat_at: null } });
 }
@@ -282,6 +302,7 @@ module.exports = {
   setTransportFactory,
   startCampaign,
   startScheduler,
+  sendTestEmail,
   testSmtp,
   tick,
 };

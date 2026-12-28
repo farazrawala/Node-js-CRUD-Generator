@@ -184,6 +184,28 @@ const previewTemplate = handler("template preview", async (req, res, { companyId
   return res.json({ success: true, data: { ...renderEmail(doc, values), layout_html: layout.html, companyLogo: branding.logoUrl } });
 });
 
+/** POST /templates/:id/test { smtp_id?, to } — sends the template with sample values and the branded layout. */
+const testTemplate = handler("template test", async (req, res, { companyId }) => {
+  const doc = await findOwned(EmailTemplate, companyId, req.params?.id);
+  if (!doc) return fail(res, 404, "Template not found");
+  const smtpId = String(req.body?.smtp_id || "").trim();
+  const smtp = smtpId
+    ? await findOwned(EmailSmtp, companyId, smtpId, "+password")
+    : await EmailSmtp.findOne({ ...scope(companyId), status: { $ne: "inactive" } })
+        .sort({ is_default: -1, updatedAt: -1 })
+        .select("+password")
+        .lean();
+  if (!smtp) return fail(res, smtpId ? 404 : 400, smtpId ? "SMTP connection not found" : "Add an SMTP connection first");
+  const to = normalizeEmail(String(req.body?.to || "").trim());
+  if (!to) return fail(res, 400, "to must be a valid email address");
+  const companyName = String(req.user?.company_id?.company_name || "").trim() || (await companyNameOf(companyId));
+  const branding = await emailBrandingOf(companyId, {}, req).catch(() => ({ logoUrl: "", storeName: companyName }));
+  const message = renderEmail(doc, placeholderValues({ ...SAMPLE, customer_email: to }, companyName), { branding });
+  const result = await sender.sendTestEmail(smtp, to, message);
+  if (!result.ok) return fail(res, 502, `Test email failed: ${result.error}`);
+  return res.json({ success: true, data: { to, smtp_id: String(smtp._id), subject: message.subject } });
+});
+
 // ---- campaign builder helpers ---------------------------------------------
 
 const preview = handler("preview", async (req, res, { companyId }) => {
@@ -285,6 +307,7 @@ module.exports = {
   updateTemplate,
   deleteTemplate,
   previewTemplate,
+  testTemplate,
   // WhatsApp Rules' order sources plus abandoned-checkout counts.
   sources,
   tags: whatsappRulesCtrl.tags,
