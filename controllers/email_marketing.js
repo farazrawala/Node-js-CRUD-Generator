@@ -206,6 +206,19 @@ const testTemplate = handler("template test", async (req, res, { companyId }) =>
   return res.json({ success: true, data: { to, smtp_id: String(smtp._id), subject: message.subject } });
 });
 
+/** GET /sent-copy/:logId — the email as sent for a campaign or trigger log row (kept 90 days). */
+const sentCopy = handler("sent copy", async (req, res, { companyId }) => {
+  const EmailSentCopy = require("../models/email_sent_copy");
+  const logId = toObjectId(req.params?.logId);
+  if (!logId) return fail(res, 404, "Sent email not found");
+  const doc = await EmailSentCopy.findOne({ company_id: companyId, log_id: logId }).lean();
+  if (!doc) return fail(res, 404, `No copy of this email. Copies are kept for ${EmailSentCopy.RETENTION_DAYS} days after sending.`);
+  return res.json({
+    success: true,
+    data: { to: doc.to, from: doc.from, subject: doc.subject, html: doc.html, text: doc.text, sent_at: doc.createdAt, kind: doc.kind },
+  });
+});
+
 // ---- campaign builder helpers ---------------------------------------------
 
 const preview = handler("preview", async (req, res, { companyId }) => {
@@ -308,6 +321,7 @@ module.exports = {
   deleteTemplate,
   previewTemplate,
   testTemplate,
+  sentCopy,
   // WhatsApp Rules' order sources plus abandoned-checkout counts.
   sources,
   tags: whatsappRulesCtrl.tags,

@@ -256,6 +256,17 @@ async function processLog(logId, now = new Date()) {
         { _id: row._id },
         { $set: { status: "sent", email, sent_at: new Date(), message_id: String(info?.messageId || ""), claimed_at: null } },
       );
+      await require("../models/email_sent_copy").saveCopy({
+        company_id: row.company_id,
+        kind: "trigger",
+        log_id: row._id,
+        trigger_id: trigger._id,
+        to: email,
+        from: smtp.from_email,
+        subject: message.subject,
+        html: message.html,
+        text: message.text,
+      });
       await bumpStat(trigger._id, "sent", true);
       return "sent";
     } catch (err) {

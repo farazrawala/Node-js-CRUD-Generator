@@ -15,6 +15,7 @@ const nodemailer = require("nodemailer");
 const EmailCampaign = require("../models/email_campaign");
 const EmailCampaignLog = require("../models/email_campaign_log");
 const EmailSmtp = require("../models/email_smtp");
+const EmailSentCopy = require("../models/email_sent_copy");
 const { decryptSecret } = require("./emailMarketingCrypto");
 const AbandonedCheckout = require("../models/abandoned_checkout");
 const { isCheckoutSource, placeholderValues, renderEmail } = require("./emailMarketingRules");
@@ -203,7 +204,7 @@ async function runCampaign(campaignId) {
           html: message.html,
           text: message.text,
         });
-        await EmailCampaignLog.create({
+        const sentLog = await EmailCampaignLog.create({
           company_id: companyId,
           campaign_id: campaign._id,
           order_id: order._id,
@@ -212,6 +213,17 @@ async function runCampaign(campaignId) {
           message_id: String(info?.messageId || ""),
           sent_at: new Date(),
           created_by: campaign.updated_by,
+        });
+        await EmailSentCopy.saveCopy({
+          company_id: companyId,
+          kind: "campaign",
+          log_id: sentLog._id,
+          campaign_id: campaign._id,
+          to: recipient.email,
+          from: smtp.from_email,
+          subject: message.subject,
+          html: message.html,
+          text: message.text,
         });
         loggedEmails.add(recipient.email);
         await EmailCampaign.updateOne({ _id: campaign._id }, { $inc: { "stats.sent": 1 }, $set: { heartbeat_at: new Date() } });

@@ -243,6 +243,7 @@ const logs = handler("campaign logs", async (req, res, { companyId }) => {
       skip,
       limit,
       logs: rows.map((row) => ({
+        _id: String(row._id),
         email: row.email,
         order_id: row.order_id ? String(row.order_id) : null,
         status: row.status,

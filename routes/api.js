@@ -900,6 +900,7 @@ router.patch("/email-marketing/templates/:id", emailMarketingCtrl.updateTemplate
 router.delete("/email-marketing/templates/:id", emailMarketingCtrl.deleteTemplate);
 router.post("/email-marketing/templates/:id/preview", emailMarketingCtrl.previewTemplate);
 router.post("/email-marketing/templates/:id/test", emailMarketingCtrl.testTemplate);
+router.get("/email-marketing/sent-copy/:logId", emailMarketingCtrl.sentCopy);
 router.get("/email-marketing/sources", emailMarketingCtrl.sources);
 router.get("/email-marketing/tags", emailMarketingCtrl.tags);
 router.post("/email-marketing/preview", emailMarketingCtrl.preview);
