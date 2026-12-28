@@ -27,6 +27,22 @@ const EVENTS = [
 ];
 const MAX_DELAY = 10080;
 
+const DEFAULT_TEST_EMAIL = "johndavid78663@gmail.com";
+
+/** { mode, test_email } from the body; only the fields sent. */
+function parseMode(body, out = {}) {
+  if (has(body, "mode")) {
+    if (!["testing", "production"].includes(body.mode)) throw new RuleError("mode must be testing or production");
+    out.mode = body.mode;
+  }
+  if (has(body, "test_email")) {
+    const raw = String(body.test_email || "").trim();
+    out.test_email = raw ? normalizeEmail(raw) : DEFAULT_TEST_EMAIL;
+    if (!out.test_email) throw new RuleError("test_email must be a valid email address");
+  }
+  return out;
+}
+
 function scope(companyId, id) {
   const filter = { company_id: companyId, deletedAt: null };
   if (id) filter._id = id;
@@ -40,6 +56,8 @@ function present(doc) {
     _id: String(doc._id),
     name: doc.name,
     enabled: Boolean(doc.enabled),
+    mode: doc.mode === "testing" ? "testing" : "production",
+    test_email: doc.test_email || DEFAULT_TEST_EMAIL,
     event: doc.event,
     smtp_id: id(doc.smtp_id),
     template_id: id(doc.template_id),
@@ -142,6 +160,7 @@ const create = handler("trigger create", async (req, res, { companyId, userId })
   const doc = await EmailTrigger.create({
     name,
     enabled: body.enabled !== false,
+    ...parseMode(body),
     event,
     smtp_id: smtpId,
     template_id: template._id,
@@ -174,6 +193,7 @@ const update = handler("trigger update", async (req, res, { companyId, userId })
   const set = { updated_by: userId };
   if (has(body, "name")) set.name = parseName(body.name);
   if (has(body, "enabled")) set.enabled = body.enabled !== false;
+  parseMode(body, set);
   const event = has(body, "event") ? parseEvent(body.event) : existing.event;
   set.event = event;
   if (has(body, "smtp_id")) set.smtp_id = await ownedSmtpId(companyId, body.smtp_id);

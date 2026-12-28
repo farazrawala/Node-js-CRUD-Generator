@@ -242,10 +242,14 @@ async function processLog(logId, now = new Date()) {
     if (!order) return await skip(row, "not_found");
     if (target.kind === "checkout" && order.status !== "open") return await skip(row, "recovered");
     if (!(await conditionsMatch(trigger, target))) return await skip(row, "condition_false");
-    const email = normalizeEmail(order.email);
+    const customerEmail = normalizeEmail(order.email);
+    const testing = trigger.mode === "testing";
+    // Testing mode: send to the test address (even when the customer has no email).
+    const email = testing ? normalizeEmail(trigger.test_email || "") : customerEmail;
     if (!email) return await skip(row, "no_email");
 
     const message = await renderFor(trigger, order);
+    if (testing) message.subject = `[Test${customerEmail ? ` for ${customerEmail}` : ""}] ${message.subject}`;
     try {
       const info = await sendOne(smtp, email, message);
       await EmailTriggerLog.updateOne(

@@ -23,6 +23,9 @@ const modelSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, minlength: 1, maxlength: 80 },
     enabled: { type: Boolean, default: true },
+    // testing: every email goes to test_email instead of the customer.
+    mode: { type: String, enum: ["testing", "production"], default: "production" },
+    test_email: { type: String, default: "johndavid78663@gmail.com", trim: true, lowercase: true },
     event: { type: String, enum: EVENTS, required: true },
     smtp_id: { type: mongoose.Schema.Types.ObjectId, ref: "email_smtp", required: true },
     template_id: { type: mongoose.Schema.Types.ObjectId, ref: "email_template", required: true },
