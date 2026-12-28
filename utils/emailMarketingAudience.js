@@ -31,6 +31,11 @@ const ORDER_FIELDS = {
   tracking_number: 1,
   tracking_id: 1,
   integration_id: 1,
+  phone: 1,
+  shipment: 1,
+  discount: 1,
+  lines_subtotal: 1,
+  createdAt: 1,
 };
 
 const CHECKOUT_FIELDS = {
@@ -44,6 +49,9 @@ const CHECKOUT_FIELDS = {
   abandoned_at: 1,
   abandoned_checkout_url: 1,
   line_items: 1,
+  phone: 1,
+  currency: 1,
+  subtotal: 1,
 };
 
 /** Collection a rule reads: abandoned_checkout for checkout sources, else order. */
@@ -61,6 +69,10 @@ function checkoutAsOrder(row) {
     _id: row._id,
     name: row.customer_name || "",
     email: row.email || "",
+    phone: row.phone || "",
+    currency: row.currency || "",
+    subtotal: Number(row.subtotal) || 0,
+    createdAt: row.abandoned_at || null,
     order_no: "",
     order_status: "",
     city: row.city || "",

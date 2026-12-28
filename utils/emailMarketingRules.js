@@ -149,6 +149,12 @@ function emailRecipientFromOrder(order, storeName = "") {
     storeName: r.storeName,
     trackingId: r.trackingId,
     tags: r.tags,
+    customerPhone: r.customerPhone,
+    orderDate: order.createdAt || order.abandoned_at || null,
+    deliveryCharges: Number(order.shipment) || 0,
+    discount: Number(order.discount) || 0,
+    subtotal: Number(order.subtotal ?? order.lines_subtotal) || 0,
+    currency: String(order.currency || "").trim(),
     ...(order.abandoned_at !== undefined ? { abandonedAt: order.abandoned_at } : {}),
     ...(Array.isArray(order.line_items) && order.line_items.length ? { cartItems: formatCartItems(order.line_items) } : {}),
     ...(order.abandoned_checkout_url ? { checkoutUrl: String(order.abandoned_checkout_url) } : {}),
@@ -194,6 +200,15 @@ const PLACEHOLDERS = [
   "company_name",
   "checkout_url",
   "cart_items",
+  "order_id",
+  "first_name",
+  "customer_phone",
+  "order_date",
+  "subtotal",
+  "delivery_charges",
+  "discount",
+  "currency",
+  "cart_count",
 ];
 
 function escapeHtml(text) {
@@ -203,6 +218,12 @@ function escapeHtml(text) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function formatDate(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 }
 
 function formatTotal(value) {
@@ -226,6 +247,15 @@ function placeholderValues(recipient = {}, companyName = "") {
     company_name: recipient.company_name ?? companyName ?? "",
     checkout_url: recipient.checkoutUrl ?? recipient.checkout_url ?? "",
     cart_items: recipient.cartItems ?? recipient.cart_items ?? "",
+    order_id: String(recipient.orderId ?? recipient.order_id ?? ""),
+    first_name: String(recipient.first_name ?? recipient.customerName ?? recipient.customer_name ?? "").trim().split(/\s+/)[0] || "",
+    customer_phone: recipient.customerPhone ?? recipient.customer_phone ?? "",
+    order_date: recipient.order_date ?? formatDate(recipient.orderDate),
+    subtotal: formatTotal(recipient.subtotal || ""),
+    delivery_charges: formatTotal(recipient.deliveryCharges ?? recipient.delivery_charges ?? ""),
+    discount: formatTotal(recipient.discount || ""),
+    currency: recipient.currency || "PKR",
+    cart_count: String(recipient.cart_count ?? (recipient.cartItems ? String(recipient.cartItems).split("\n").filter(Boolean).length : "")),
   };
 }
 

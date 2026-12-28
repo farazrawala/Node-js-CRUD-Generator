@@ -12,7 +12,10 @@ const { getPublicAssetBaseUrl, normalizePublicUploadUrl } = require("./basePath"
 
 const HTML_TAG = /<(p|br|div|table|tbody|tr|td|a|h[1-6]|ul|ol|li|span|img|strong|b|em|i|u|section|center|hr|blockquote)\b[^>]*>/i;
 const BUTTON_LINE = /^\s*[[{]?\s*(complete my order)\s*[\]}]?\s*$/i;
-const URL_RE = /\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/gi;
+// "[Label](https://…)" alone on a line → button; inside text → link with that label.
+const LINK_BUTTON_LINE = /^\s*\[([^\]\n]+)\]\(\s*([^)\s]*)\s*\)\s*$/;
+const LINK_OR_URL = /\[([^\]\n]+)\]\((https?:\/\/[^\s)<>"]+)\)|\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/gi;
+const LINK_STYLE = "color:#2563eb;";
 
 function escapeHtml(text) {
   return String(text ?? "")
@@ -74,7 +77,19 @@ function textToHtml(text, { fill = (s) => s, checkoutUrl = "" } = {}) {
           continue;
         }
         const filled = fill(escapeHtml(line));
-        para.push(filled.replace(URL_RE, (url) => `<a href="${url}" target="_blank" style="color:#2563eb;">${url}</a>`));
+        const btn = filled.match(LINK_BUTTON_LINE);
+        if (btn) {
+          flush();
+          out.push(buttonHtml(btn[1].trim(), /^https?:\/\//i.test(btn[2]) ? btn[2] : ""));
+          continue;
+        }
+        para.push(
+          filled.replace(LINK_OR_URL, (match, label, href) =>
+            label
+              ? `<a href="${href}" target="_blank" style="${LINK_STYLE}">${label}</a>`
+              : `<a href="${match}" target="_blank" style="${LINK_STYLE}">${match}</a>`,
+          ),
+        );
       }
       flush();
       return out.join("");

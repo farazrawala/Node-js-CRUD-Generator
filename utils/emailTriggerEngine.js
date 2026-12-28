@@ -131,7 +131,7 @@ async function conditionsMatch(trigger, target) {
 // ---- loading a target + rendering ------------------------------------------------
 
 const ORDER_FIELDS =
-  "_id company_id integration_id name email order_no order_status city address total_amount tags courier_tracking_number tracking_number tracking_id deletedAt";
+  "_id company_id integration_id name email order_no order_status city address total_amount tags courier_tracking_number tracking_number tracking_id deletedAt phone shipment discount lines_subtotal createdAt";
 
 function checkoutAsOrder(row) {
   return {
@@ -140,6 +140,10 @@ function checkoutAsOrder(row) {
     integration_id: row.integration_id,
     name: row.customer_name || "",
     email: row.email || "",
+    phone: row.phone || "",
+    currency: row.currency || "",
+    subtotal: Number(row.subtotal) || 0,
+    createdAt: row.abandoned_at || null,
     order_no: "",
     order_status: "",
     city: row.city || "",

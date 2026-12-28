@@ -298,7 +298,7 @@ describe("email-marketing API", () => {
     ]);
     assert.equal(d.preview.length, 20);
     assert.deepEqual(Object.keys(d.preview[0]).sort(), [
-      "address", "city", "customerName", "email", "orderId", "orderNo", "orderStatus", "orderTotal", "storeName", "tags", "trackingId",
+      "address", "city", "currency", "customerName", "customerPhone", "deliveryCharges", "discount", "email", "orderDate", "orderId", "orderNo", "orderStatus", "orderTotal", "storeName", "subtotal", "tags", "trackingId",
     ]);
     assert.equal(d.preview[0].storeName, "Store A");
     assert.equal(d.preview[0].email, "c0@example.com");
