@@ -12,6 +12,7 @@ const noopMonitoring = {
   recordExpressError: () => {},
 };
 
+
 let monitoringApi = noopMonitoring;
 try {
   monitoringApi = require("./utils/monitoring");
