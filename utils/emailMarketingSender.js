@@ -137,6 +137,19 @@ async function runCampaign(campaignId) {
     const rule = campaign.rule || {};
     const companyName = await companyNameOf(companyId);
     const branding = await emailBrandingOf(companyId, rule).catch(() => ({ logoUrl: "", storeName: companyName }));
+    // Each email carries the logo of the store the order/checkout came from.
+    const brandingCache = new Map();
+    const brandingFor = async (order) => {
+      const id = String(order?.integration_id || "");
+      if (!id) return branding;
+      if (!brandingCache.has(id)) {
+        brandingCache.set(
+          id,
+          await emailBrandingOf(companyId, { source: { type: "store", id } }).catch(() => branding),
+        );
+      }
+      return brandingCache.get(id);
+    };
     const scan = await scanRecipients(companyId, rule);
     const done = await EmailCampaignLog.find({ campaign_id: campaign._id, company_id: companyId }, { email: 1, order_id: 1, status: 1 }).lean();
     const loggedEmails = new Set(done.filter((l) => l.email).map((l) => l.email));
@@ -194,7 +207,7 @@ async function runCampaign(campaignId) {
         }
       }
 
-      const message = renderEmail(campaign, placeholderValues(recipient, companyName), { branding });
+      const message = renderEmail(campaign, placeholderValues(recipient, companyName), { branding: await brandingFor(order) });
       try {
         const info = await transport.sendMail({
           from,
