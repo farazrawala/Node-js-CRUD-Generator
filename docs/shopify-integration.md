@@ -111,3 +111,34 @@ One process is enough for a single server: leave `SHOPIFY_WORKER_ENABLED` at its
 ## Collections
 
 `shopify_connections`, `shopify_products`, `shopify_orders`, `shopify_inventory`, `shopify_locations`, `shopify_fulfillments`, `shopify_sync_logs`, `shopify_webhook_events`, plus `shopify_oauth_states` for the 15-minute OAuth nonce. Indexes enforce one connected shop domain and one row per company plus Shopify id.
+
+## Abandoned checkouts
+
+Shopify abandoned checkouts are stored in their own `abandoned_checkout` collection, never in `order`. They have no order number, no stock, no packing and no courier, so they do not appear in OMS, reports, WhatsApp Rules or order-based Email Marketing.
+
+**Scope.** Checkouts and the `checkouts/*` webhooks need `read_orders`, which both modes already have. No new scope is needed, so stores do not have to reconnect. The OAuth app's GraphQL `abandonedCheckouts` query also asks for `customer { email phone }`. Without `read_customers`, Shopify refuses that block. The sync then retries without it and reads phone and name from the addresses. Webhook payloads always include the email.
+
+**Webhook topics.** `checkouts/create`, `checkouts/update` and `checkouts/delete` were added to `WEBHOOK_TOPICS` and `shopify_plugin/shopify.app.toml`. OAuth stores receive them at `POST /api/shopify/webhooks` after the next `shopify app deploy` or reinstall. For custom_app stores, add these three topics in Shopify Admin → Settings → Notifications → Webhooks (JSON), pointing to:
+
+```
+POST /api/shopify/webhook/checkouts/<integrationId>
+```
+
+HMAC is checked the same way as the order webhook: `webhook_order_secret`, then the client secret.
+
+**Status.**
+- `open`: not completed, not recovered, not expired.
+- `recovered`: the order arrived. After every Shopify order import (custom_app, OAuth, and the webhooks), the importer matches an open checkout by `checkout_id`, then `checkout_token`, then `cart_token`. As a last resort it matches the same email, but only if exactly one checkout in that store is open and it was abandoned in the last 14 days. The row is kept, with `recovered_order_id` and `recovered_at` set. No POS order is created from a checkout.
+- `expired`: deleted or closed with no order, or still open after `ABANDONED_CHECKOUT_EXPIRE_DAYS` (default 30). Expiry runs hourly and after every sync.
+
+**API** (Bearer POS JWT; `company_id` from the token only; another company's row returns 404):
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/abandoned-checkouts` | `status=open\|recovered\|expired\|all` (default open), `integration_id`, `q`, `date_from`, `date_to`, `skip`, `limit` (≤200). Newest first. |
+| GET | `/api/abandoned-checkouts/sources` | Shopify stores with `openCount`. |
+| POST | `/api/abandoned-checkouts/sync` | Body `{ integration_id? }`. Leave it out to sync every Shopify store. Returns per-store `fetched/upserted/recovered/skipped/error`. |
+| GET | `/api/abandoned-checkouts/:id` | Detail. |
+| POST | `/api/abandoned-checkouts/:id/refresh` | Re-fetch from Shopify and upsert. A checkout Shopify no longer lists becomes expired, unless it is already recovered. |
+
+**Email Marketing.** Rule `source.type` also accepts `abandoned_checkout` (all open checkouts) and `abandoned_checkout_store` (+ `id`). Only `city` filters apply to these sources; `tracking`, `tag`, `order_status` and `payment_method` return 400. `date_from`/`date_to` filter on `abandoned_at`. When a campaign sends, each checkout is checked again just before its email. A checkout that has been recovered or has expired gets a `skipped` log entry and no email.

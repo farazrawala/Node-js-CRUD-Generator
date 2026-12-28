@@ -199,6 +199,47 @@ const recipients = handler("recipients", async (req, res, { companyId }) => {
   return res.json({ success: true, data });
 });
 
+/** GET /sources: WhatsApp Rules' order sources + { abandonedCheckouts: { all, stores[] } }. */
+async function sources(req, res) {
+  const json = res.json.bind(res);
+  res.json = (body) => {
+    if (!body?.success || !body.data) return json(body);
+    return abandonedCheckoutSources(companyIdOfReq(req))
+      .then((extra) => json({ ...body, data: { ...body.data, abandonedCheckouts: extra } }))
+      .catch((err) => {
+        console.error("[email-marketing] checkout sources failed:", err?.message || err);
+        return json(body);
+      });
+  };
+  return whatsappRulesCtrl.sources(req, res);
+}
+
+function companyIdOfReq(req) {
+  return require("../utils/emailMarketingHttp").companyIdOf(req);
+}
+
+async function abandonedCheckoutSources(companyId) {
+  const AbandonedCheckout = require("../models/abandoned_checkout");
+  const Integration = require("../models/integration");
+  const [counts, stores] = await Promise.all([
+    AbandonedCheckout.aggregate([
+      { $match: { company_id: companyId, deletedAt: null, status: "open" } },
+      { $group: { _id: "$integration_id", count: { $sum: 1 } } },
+    ]),
+    Integration.find({ company_id: companyId, store_type: "shopify", deletedAt: null }, { name: 1 }).sort({ name: 1 }).lean(),
+  ]);
+  const countOf = new Map(counts.map((c) => [String(c._id), c.count]));
+  return {
+    all: { id: "abandoned_checkout", label: "All open abandoned checkouts", count: counts.reduce((s, c) => s + c.count, 0) },
+    stores: stores.map((s) => ({
+      id: String(s._id),
+      type: "abandoned_checkout_store",
+      label: `${s.name || "Store"} (abandoned checkouts)`,
+      count: countOf.get(String(s._id)) || 0,
+    })),
+  };
+}
+
 module.exports = {
   listSmtp,
   createSmtp,
@@ -212,8 +253,8 @@ module.exports = {
   updateTemplate,
   deleteTemplate,
   previewTemplate,
-  // Same data as the WhatsApp Rules tab.
-  sources: whatsappRulesCtrl.sources,
+  // WhatsApp Rules' order sources plus abandoned-checkout counts.
+  sources,
   tags: whatsappRulesCtrl.tags,
   preview,
   recipients,

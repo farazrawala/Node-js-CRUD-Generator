@@ -58,6 +58,10 @@ const WEBHOOK_TOPICS = [
   { graphql: "ORDERS_CREATE", rest: "orders/create" },
   { graphql: "ORDERS_UPDATED", rest: "orders/updated" },
   { graphql: "ORDERS_CANCELLED", rest: "orders/cancelled" },
+  // Abandoned checkouts (read_orders). Stored in abandoned_checkout, never in order.
+  { graphql: "CHECKOUTS_CREATE", rest: "checkouts/create" },
+  { graphql: "CHECKOUTS_UPDATE", rest: "checkouts/update" },
+  { graphql: "CHECKOUTS_DELETE", rest: "checkouts/delete" },
   { graphql: "INVENTORY_LEVELS_UPDATE", rest: "inventory_levels/update" },
   { graphql: "LOCATIONS_CREATE", rest: "locations/create" },
   { graphql: "LOCATIONS_UPDATE", rest: "locations/update" },

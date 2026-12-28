@@ -4313,7 +4313,39 @@ async function resolveMissingShopifyOrderLineProduct(line, resolvedProduct, ctx)
   }
 }
 
+/**
+ * Import one Shopify order, then mark a matching abandoned checkout recovered
+ * (checkout_id / checkout_token / cart_token / unique email). Recovery is
+ * best-effort and never blocks or fails the import.
+ */
 async function importShopifyOrderToPos(remoteOrder, orderCtx) {
+  const result = await importShopifyOrderToPosInner(remoteOrder, orderCtx);
+  try {
+    const companyId = orderCtx?.companyId;
+    const integrationId = resolveIntegrationId(orderCtx?.process);
+    const externalRef = orderExternalRef("shopify", remoteOrder?.id);
+    if (companyId && integrationId && externalRef) {
+      const posOrder = await findExistingImportedOrder(companyId, {
+        externalRef,
+        integrationId,
+        integrationOrderId: resolveIntegrationOrderId("shopify", remoteOrder, remoteOrder?.id),
+      });
+      if (posOrder?._id) {
+        await require("../utils/abandonedCheckoutSync").safeRecoverForOrder({
+          companyId,
+          integrationId,
+          posOrderId: posOrder._id,
+          remoteOrder,
+        });
+      }
+    }
+  } catch (err) {
+    console.warn("[abandoned-checkout] post-import recovery skipped:", err?.message || err);
+  }
+  return result;
+}
+
+async function importShopifyOrderToPosInner(remoteOrder, orderCtx) {
   const allowRemoteProductCreate = orderCtx?.allowRemoteProductCreate !== false;
   const ctx = {
     ...orderCtx,

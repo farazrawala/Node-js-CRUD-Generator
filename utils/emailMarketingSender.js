@@ -16,7 +16,8 @@ const EmailCampaign = require("../models/email_campaign");
 const EmailCampaignLog = require("../models/email_campaign_log");
 const EmailSmtp = require("../models/email_smtp");
 const { decryptSecret } = require("./emailMarketingCrypto");
-const { placeholderValues, renderEmail } = require("./emailMarketingRules");
+const AbandonedCheckout = require("../models/abandoned_checkout");
+const { isCheckoutSource, placeholderValues, renderEmail } = require("./emailMarketingRules");
 const { companyNameOf, scanRecipients, walkAudience } = require("./emailMarketingAudience");
 
 const STALE_MS = 2 * 60 * 1000;
@@ -150,6 +151,26 @@ async function runCampaign(campaignId) {
       }
       if (!willSend) continue;
       first = false;
+
+      // Abandoned-checkout campaigns: the customer may have ordered since the
+      // audience was read. Re-check right before sending.
+      if (isCheckoutSource(rule)) {
+        const still = await AbandonedCheckout.exists({ _id: order._id, company_id: companyId, status: "open", deletedAt: null });
+        if (!still) {
+          await EmailCampaignLog.create({
+            company_id: companyId,
+            campaign_id: campaign._id,
+            order_id: order._id,
+            email: recipient.email,
+            status: "skipped",
+            error: "Checkout is no longer open (recovered or expired)",
+            created_by: campaign.updated_by,
+          });
+          loggedEmails.add(recipient.email);
+          await EmailCampaign.updateOne({ _id: campaign._id }, { $inc: { "stats.skipped": 1 }, $set: { heartbeat_at: new Date() } });
+          continue;
+        }
+      }
 
       const message = renderEmail(campaign, placeholderValues(recipient, companyName));
       try {

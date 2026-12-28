@@ -22,7 +22,11 @@ const filterSchema = new mongoose.Schema(
 const ruleSchema = new mongoose.Schema(
   {
     source: {
-      type: { type: String, enum: ["all", "store"], default: "all" },
+      type: {
+        type: String,
+        enum: ["all", "store", "abandoned_checkout", "abandoned_checkout_store"],
+        default: "all",
+      },
       id: { type: String, default: "" },
     },
     filters: { type: [filterSchema], default: [] },

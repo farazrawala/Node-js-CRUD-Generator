@@ -75,6 +75,23 @@ async function processWebhook({ connectionId, topic, webhookId }) {
       if (connection.sync_settings?.order_import_enabled !== false && payload?.id) {
         await importOrderById(connection, payload.id);
       }
+    } else if (topic === "checkouts/create" || topic === "checkouts/update") {
+      if (connection.integration_id && payload?.id) {
+        const { upsertCheckout, mapRestCheckout } = require("../../utils/abandonedCheckoutSync");
+        await upsertCheckout(
+          { companyId: connection.company_id, integrationId: connection.integration_id },
+          mapRestCheckout(payload),
+        );
+      }
+    } else if (topic === "checkouts/delete") {
+      if (connection.integration_id && payload?.id) {
+        const { markCheckoutDeleted } = require("../../utils/abandonedCheckoutSync");
+        await markCheckoutDeleted({
+          companyId: connection.company_id,
+          integrationId: connection.integration_id,
+          checkoutId: payload.id,
+        });
+      }
     } else if (topic === "inventory_levels/update") {
       await applyRemoteLevel(connection, {
         inventoryItemId: payload.inventory_item_id,

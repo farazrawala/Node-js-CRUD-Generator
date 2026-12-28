@@ -4,7 +4,8 @@
  * stricter rule validation, email checks and {placeholder} filling.
  *
  * Rule body:
- *   { source: { type: "all" } | { type: "store", id },
+ *   { source: { type: "all" } | { type: "store", id }
+ *           | { type: "abandoned_checkout" } | { type: "abandoned_checkout_store", id },
  *     filters: [{ field, op, value, join }],   // AND binds tighter than OR
  *     date_from: "2026-12-01", date_to: "2026-12-28",   // inclusive, on order createdAt
  *     dedupeByEmail: true }
@@ -12,6 +13,15 @@
 const { RuleError, buildRuleMatch, filterLabel, recipientFromOrder } = require("./whatsappRules");
 
 const FIELDS = ["tracking", "tag", "order_status", "city", "payment_method"];
+/** Sources that read abandoned_checkout (status "open") instead of order. */
+const CHECKOUT_SOURCES = ["abandoned_checkout", "abandoned_checkout_store"];
+const SOURCE_TYPES = ["all", "store", ...CHECKOUT_SOURCES];
+/** Only city filters make sense on a checkout. */
+const CHECKOUT_FIELDS = ["city"];
+
+function isCheckoutSource(rule) {
+  return CHECKOUT_SOURCES.includes(String(rule?.source?.type || ""));
+}
 const OPS = ["has", "missing", "eq", "is_not", "contains"];
 const MAX_FILTERS = 20;
 /** Day boundaries for date_from / date_to. Pakistan time unless overridden. */
@@ -42,9 +52,11 @@ function parseDay(value, label, endOfDay) {
 function parseRule(body = {}) {
   const src = body.source || { type: "all" };
   const type = String(src.type || "all");
-  if (type !== "all" && type !== "store") throw new RuleError("source.type must be all or store");
-  const source = type === "store" ? { type, id: String(src.id || "").trim() } : { type: "all", id: "" };
-  if (type === "store" && !/^[a-f0-9]{24}$/i.test(source.id)) throw new RuleError("Choose a valid store");
+  if (!SOURCE_TYPES.includes(type)) throw new RuleError(`source.type must be one of ${SOURCE_TYPES.join(", ")}`);
+  const needsId = type === "store" || type === "abandoned_checkout_store";
+  const source = needsId ? { type, id: String(src.id || "").trim() } : { type, id: "" };
+  if (needsId && !/^[a-f0-9]{24}$/i.test(source.id)) throw new RuleError("Choose a valid store");
+  const checkout = CHECKOUT_SOURCES.includes(type);
 
   if (body.filters != null && !Array.isArray(body.filters)) throw new RuleError("filters must be a list");
   const rawFilters = body.filters || [];
@@ -54,6 +66,9 @@ function parseRule(body = {}) {
     const op = String(f?.op || "");
     const join = String(f?.join || "and").toLowerCase();
     if (!FIELDS.includes(field)) throw new RuleError(`Filter ${i + 1}: field must be one of ${FIELDS.join(", ")}`);
+    if (checkout && !CHECKOUT_FIELDS.includes(field)) {
+      throw new RuleError(`Filter ${i + 1}: ${field} does not apply to abandoned checkouts (only city)`);
+    }
     if (!OPS.includes(op)) throw new RuleError(`Filter ${i + 1}: op must be one of ${OPS.join(", ")}`);
     if (join !== "and" && join !== "or") throw new RuleError(`Filter ${i + 1}: join must be and or or`);
     const out = { field, op, join };
@@ -73,15 +88,29 @@ function parseRule(body = {}) {
 }
 
 /** Mongo match: WhatsApp rule (company, deletedAt: null, source, filters[0..upTo)) + date range. */
+/**
+ * Abandoned-checkout sources match the abandoned_checkout collection instead:
+ * { company_id, deletedAt: null, status: "open", [integration_id] } + city filters,
+ * date range on abandoned_at.
+ */
 function buildEmailRuleMatch(companyId, rule = {}, upTo) {
-  const match = buildRuleMatch(companyId, rule, upTo);
+  const checkout = isCheckoutSource(rule);
+  if (checkout && (rule.filters || []).some((f) => !CHECKOUT_FIELDS.includes(String(f?.field || "")))) {
+    throw new RuleError("Only city filters apply to abandoned checkouts");
+  }
+  const orderRule = checkout
+    ? { ...rule, source: rule.source.type === "abandoned_checkout_store" ? { type: "store", id: rule.source.id } : { type: "all" } }
+    : rule;
+  const match = buildRuleMatch(companyId, orderRule, upTo);
+  if (checkout) match.status = "open";
+  const dateField = checkout ? "abandoned_at" : "createdAt";
   const from = parseDay(rule.date_from, "date_from", false);
   const to = parseDay(rule.date_to, "date_to", true);
   if (from || to) {
-    const createdAt = {};
-    if (from) createdAt.$gte = from;
-    if (to) createdAt.$lte = to;
-    match.$and = [...(match.$and || []), { createdAt }];
+    const range = {};
+    if (from) range.$gte = from;
+    if (to) range.$lte = to;
+    match.$and = [...(match.$and || []), { [dateField]: range }];
   }
   return match;
 }
@@ -108,6 +137,7 @@ function emailRecipientFromOrder(order, storeName = "") {
     storeName: r.storeName,
     trackingId: r.trackingId,
     tags: r.tags,
+    ...(order.abandoned_at !== undefined ? { abandonedAt: order.abandoned_at } : {}),
   };
 }
 
@@ -220,6 +250,8 @@ function renderEmail({ subject, html, text }, values) {
 }
 
 module.exports = {
+  CHECKOUT_SOURCES,
+  isCheckoutSource,
   FIELDS,
   OPS,
   PLACEHOLDERS,

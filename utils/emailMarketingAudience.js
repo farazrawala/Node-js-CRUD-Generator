@@ -7,8 +7,10 @@
 const mongoose = require("mongoose");
 const Order = require("../models/order");
 const Integration = require("../models/integration");
+const AbandonedCheckout = require("../models/abandoned_checkout");
 const {
   RuleError,
+  isCheckoutSource,
   buildEmailRuleMatch,
   filterLabel,
   pickEmailRecipients,
@@ -31,6 +33,47 @@ const ORDER_FIELDS = {
   integration_id: 1,
 };
 
+const CHECKOUT_FIELDS = {
+  _id: 1,
+  customer_name: 1,
+  email: 1,
+  city: 1,
+  total: 1,
+  integration_id: 1,
+  status: 1,
+  abandoned_at: 1,
+};
+
+/** Collection a rule reads: abandoned_checkout for checkout sources, else order. */
+function modelFor(rule) {
+  return isCheckoutSource(rule) ? AbandonedCheckout : Order;
+}
+
+function fieldsFor(rule) {
+  return isCheckoutSource(rule) ? CHECKOUT_FIELDS : ORDER_FIELDS;
+}
+
+/** Checkout row → order-shaped row so recipients/placeholders work unchanged. */
+function checkoutAsOrder(row) {
+  return {
+    _id: row._id,
+    name: row.customer_name || "",
+    email: row.email || "",
+    order_no: "",
+    order_status: "",
+    city: row.city || "",
+    address: "",
+    total_amount: Number(row.total) || 0,
+    tags: [],
+    integration_id: row.integration_id,
+    abandoned_at: row.abandoned_at || null,
+  };
+}
+
+function asOrders(rule, docs) {
+  return isCheckoutSource(rule) ? docs.map(checkoutAsOrder) : docs;
+}
+
 async function companyStores(companyId) {
   return Integration.find({ company_id: companyId, deletedAt: null }, { name: 1, store_type: 1 })
     .sort({ name: 1 })
@@ -50,7 +93,7 @@ function storeNameResolver(stores, companyName = "") {
 
 /** A store source must be one of this company's integrations. */
 async function assertRuleStores(companyId, rule) {
-  if (rule.source?.type !== "store") return;
+  if (rule.source?.type !== "store" && rule.source?.type !== "abandoned_checkout_store") return;
   const ok = await Integration.exists({ _id: rule.source.id, company_id: companyId, deletedAt: null });
   if (!ok) throw new RuleError("Choose one of your stores");
 }
@@ -78,7 +121,7 @@ async function scanRecipients(companyId, rule, { skip = 0, take = 0 } = {}) {
   let skippedNoEmail = 0;
   let duplicates = 0;
   const ids = [];
-  const cursor = Order.find(buildEmailRuleMatch(companyId, rule), { _id: 1, email: 1 })
+  const cursor = modelFor(rule).find(buildEmailRuleMatch(companyId, rule), { _id: 1, email: 1 })
     .sort({ _id: 1 })
     .lean()
     .cursor();
@@ -94,12 +137,13 @@ async function scanRecipients(companyId, rule, { skip = 0, take = 0 } = {}) {
   return { total, orderCount, skippedNoEmail, duplicates, ids };
 }
 
-async function loadRecipients(companyId, ids, { stores, companyName } = {}) {
+async function loadRecipients(companyId, ids, { stores, companyName, rule = {} } = {}) {
   if (!ids.length) return [];
-  const [docs, storeRows] = await Promise.all([
-    Order.find({ company_id: companyId, deletedAt: null, _id: { $in: ids } }, ORDER_FIELDS).sort({ _id: 1 }).lean(),
+  const [rawDocs, storeRows] = await Promise.all([
+    modelFor(rule).find({ company_id: companyId, deletedAt: null, _id: { $in: ids } }, fieldsFor(rule)).sort({ _id: 1 }).lean(),
     stores ? Promise.resolve(stores) : companyStores(companyId),
   ]);
+  const docs = asOrders(rule, rawDocs);
   return pickEmailRecipients(docs, {
     dedupeByEmail: false,
     storeNameOf: storeNameResolver(storeRows, companyName),
@@ -113,17 +157,19 @@ async function previewRule(companyId, rule, { previewLimit = 20, companyName } =
   const [stepCounts, scan, stores, accountNames] = await Promise.all([
     Promise.all(
       Array.from({ length: rule.filters.length + 1 }, (_, i) =>
-        Order.countDocuments(buildEmailRuleMatch(companyId, rule, i)),
+        modelFor(rule).countDocuments(buildEmailRuleMatch(companyId, rule, i)),
       ),
     ),
     scanRecipients(companyId, rule, { take: previewLimit }),
     companyStores(companyId),
     paymentAccountNames(companyId, rule),
   ]);
-  const sourceLabel =
-    rule.source?.type === "store"
-      ? stores.find((s) => String(s._id) === String(rule.source.id))?.name || "Store"
-      : "All orders";
+  const storeName = stores.find((s) => String(s._id) === String(rule.source?.id))?.name || "Store";
+  const sourceLabel = {
+    store: storeName,
+    abandoned_checkout: "Open abandoned checkouts",
+    abandoned_checkout_store: `Open abandoned checkouts: ${storeName}`,
+  }[rule.source?.type] || "All orders";
   const steps = stepCounts.map((count, i) => {
     if (i === 0) return { label: stepLabel(rule, sourceLabel), count };
     const f = rule.filters[i - 1];
@@ -136,7 +182,7 @@ async function previewRule(companyId, rule, { previewLimit = 20, companyName } =
     duplicates: scan.duplicates,
     total: scan.total,
     steps,
-    preview: await loadRecipients(companyId, scan.ids, { stores, companyName: name }),
+    preview: await loadRecipients(companyId, scan.ids, { stores, companyName: name, rule }),
   };
 }
 
@@ -150,10 +196,10 @@ async function recipientsPage(companyId, rule, { skip = 0, limit = 50, afterId =
     const match = buildEmailRuleMatch(companyId, rule);
     match._id = { $gt: new mongoose.Types.ObjectId(afterId) };
     const [docs, scan] = await Promise.all([
-      Order.find(match, ORDER_FIELDS).sort({ _id: 1 }).limit(limit).lean(),
+      modelFor(rule).find(match, fieldsFor(rule)).sort({ _id: 1 }).limit(limit).lean(),
       scanRecipients(companyId, rule),
     ]);
-    const picked = pickEmailRecipients(docs, {
+    const picked = pickEmailRecipients(asOrders(rule, docs), {
       dedupeByEmail: rule.dedupeByEmail !== false,
       storeNameOf: storeNameResolver(stores, companyName),
     });
@@ -167,7 +213,7 @@ async function recipientsPage(companyId, rule, { skip = 0, limit = 50, afterId =
     };
   }
   const scan = await scanRecipients(companyId, rule, { skip, take: limit });
-  const list = await loadRecipients(companyId, scan.ids, { stores, companyName });
+  const list = await loadRecipients(companyId, scan.ids, { stores, companyName, rule });
   return {
     total: scan.total,
     skip,
@@ -187,8 +233,10 @@ async function* walkAudience(companyId, rule, { companyName = "" } = {}) {
   const stores = await companyStores(companyId);
   const storeNameOf = storeNameResolver(stores, companyName);
   const seenEmails = new Set();
-  const cursor = Order.find(buildEmailRuleMatch(companyId, rule), ORDER_FIELDS).sort({ _id: 1 }).lean().cursor();
-  for await (const order of cursor) {
+  const checkout = isCheckoutSource(rule);
+  const cursor = modelFor(rule).find(buildEmailRuleMatch(companyId, rule), fieldsFor(rule)).sort({ _id: 1 }).lean().cursor();
+  for await (const doc of cursor) {
+    const order = checkout ? checkoutAsOrder(doc) : doc;
     const picked = pickEmailRecipients([order], { dedupeByEmail: rule.dedupeByEmail !== false, seenEmails, storeNameOf });
     if (picked.duplicates) continue;
     yield { order, recipient: picked.recipients[0] || null };
@@ -197,6 +245,7 @@ async function* walkAudience(companyId, rule, { companyName = "" } = {}) {
 
 module.exports = {
   assertRuleStores,
+  checkoutAsOrder,
   companyNameOf,
   companyStores,
   previewRule,

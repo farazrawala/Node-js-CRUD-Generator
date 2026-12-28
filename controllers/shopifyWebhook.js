@@ -843,7 +843,47 @@ async function shopifyOrderUpdateTrigger(req, res) {
   }
 }
 
+const CHECKOUT_TOPICS = new Set(["checkouts/create", "checkouts/update", "checkouts/delete"]);
+
+/**
+ * custom_app abandoned-checkout webhooks (Shopify Admin → Notifications → Webhooks):
+ *   POST /api/shopify/webhook/checkouts/:integrationId   topics checkouts/create|update|delete
+ * Same HMAC rules as the order webhook. Writes abandoned_checkout only.
+ */
+async function shopifyCheckoutsWebhook(req, res) {
+  try {
+    const topic = String(headerValue(req, "x-shopify-topic") || "").trim().toLowerCase();
+    if (topic && !CHECKOUT_TOPICS.has(topic)) {
+      return res.status(200).json({ success: true, ignored: true, topic });
+    }
+    const candidates = await findShopifyIntegrations(req);
+    if (!candidates.length) {
+      return res.status(404).json({ success: false, message: "Shopify integration not found" });
+    }
+    const { integration, hmac } = resolveIntegrationByHmac(req, candidates);
+    if (!hmac.ok || !integration) {
+      return res.status(401).json({ success: false, message: "Invalid Shopify webhook signature" });
+    }
+    const companyId = coalesceObjectId(integration.company_id);
+    const payload = req.body?.checkout || req.body || {};
+    if (!companyId || !payload?.id) {
+      return res.status(400).json({ success: false, message: "Missing checkout payload" });
+    }
+    const sync = require("../utils/abandonedCheckoutSync");
+    if (topic === "checkouts/delete") {
+      await sync.markCheckoutDeleted({ companyId, integrationId: integration._id, checkoutId: payload.id });
+    } else {
+      await sync.upsertCheckout({ companyId, integrationId: integration._id }, sync.mapRestCheckout(payload));
+    }
+    return res.status(200).json({ success: true, topic: topic || "checkouts/update" });
+  } catch (err) {
+    webhookConsole("error", "checkout webhook failed", err?.message || err);
+    return res.status(500).json({ success: false, message: "Checkout webhook failed" });
+  }
+}
+
 module.exports = {
+  shopifyCheckoutsWebhook,
   shopifyOrdersWebhook,
   shopifyOrderUpdateTrigger,
   verifyShopifyHmac,

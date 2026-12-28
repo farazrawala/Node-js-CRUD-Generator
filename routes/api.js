@@ -414,7 +414,12 @@ const {
 const {
   shopifyOrdersWebhook,
   shopifyOrderUpdateTrigger,
+  shopifyCheckoutsWebhook,
 } = require("../controllers/shopifyWebhook");
+
+// custom_app abandoned-checkout webhooks (HMAC verified in controller).
+router.post("/shopify/webhook/checkouts", shopifyCheckoutsWebhook);
+router.post("/shopify/webhook/checkouts/:integrationId", shopifyCheckoutsWebhook);
 
 // Order-update trigger: fetch the live Shopify order, then update POS.
 // Register before :integrationId so "update" is not treated as an id.
@@ -908,6 +913,15 @@ router.post("/email-marketing/campaigns/:id/send", emailCampaignsCtrl.send);
 router.post("/email-marketing/campaigns/:id/pause", emailCampaignsCtrl.pause);
 router.post("/email-marketing/campaigns/:id/cancel", emailCampaignsCtrl.cancel);
 router.get("/email-marketing/campaigns/:id/logs", emailCampaignsCtrl.logs);
+
+// Abandoned checkouts (Shopify). Separate from `order`; company from the token.
+const abandonedCheckoutCtrl = require("../controllers/abandoned_checkout");
+router.get("/abandoned-checkouts", abandonedCheckoutCtrl.list);
+router.get("/abandoned-checkouts/sources", abandonedCheckoutCtrl.sources);
+router.post("/abandoned-checkouts/sync", abandonedCheckoutCtrl.syncStores);
+router.get("/abandoned-checkouts/:id", abandonedCheckoutCtrl.detail);
+router.post("/abandoned-checkouts/:id/refresh", abandonedCheckoutCtrl.refresh);
+require("../utils/abandonedCheckoutSync").startExpiryScheduler();
 // Starts due scheduled campaigns and resumes senders stopped by a restart.
 require("../utils/emailMarketingSender").startScheduler();
 

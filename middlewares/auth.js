@@ -247,6 +247,10 @@ async function checkHeaderAuthentication(req, res, next) {
     /^\/api\/shopify\/webhook\/orders\/.*/,
     /^\/shopify\/webhooks\/orders\/.*/,
     /^\/api\/shopify\/webhooks\/orders\/.*/,
+    "/shopify/webhook/checkouts",
+    "/api/shopify/webhook/checkouts",
+    /^\/shopify\/webhook\/checkouts\/.*/,
+    /^\/api\/shopify\/webhook\/checkouts\/.*/,
     // Shopify app OAuth callback and app webhooks (HMAC / state verified in handler)
     "/shopify/oauth/callback",
     "/api/shopify/oauth/callback",
