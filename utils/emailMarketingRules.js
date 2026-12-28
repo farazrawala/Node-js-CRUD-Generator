@@ -122,6 +122,18 @@ function stepLabel(rule, sourceLabel) {
   return from ? `${sourceLabel} (from ${from})` : `${sourceLabel} (until ${to})`;
 }
 
+/** Checkout line items as text, one per line: "2 x Black Shirt - 2,400". */
+function formatCartItems(items = []) {
+  return items
+    .filter((i) => i && String(i.title || "").trim())
+    .map((i) => {
+      const qty = Number(i.quantity) || 1;
+      const total = Number(i.price) * qty;
+      return `${qty} x ${String(i.title).trim()}${Number.isFinite(total) && total > 0 ? ` - ${formatTotal(total)}` : ""}`;
+    })
+    .join("\n");
+}
+
 /** Email send-list row (camelCase, like the WhatsApp Rules API). */
 function emailRecipientFromOrder(order, storeName = "") {
   const r = recipientFromOrder(order, storeName);
@@ -138,6 +150,7 @@ function emailRecipientFromOrder(order, storeName = "") {
     trackingId: r.trackingId,
     tags: r.tags,
     ...(order.abandoned_at !== undefined ? { abandonedAt: order.abandoned_at } : {}),
+    ...(Array.isArray(order.line_items) && order.line_items.length ? { cartItems: formatCartItems(order.line_items) } : {}),
     ...(order.abandoned_checkout_url ? { checkoutUrl: String(order.abandoned_checkout_url) } : {}),
   };
 }
@@ -180,6 +193,7 @@ const PLACEHOLDERS = [
   "tracking_id",
   "company_name",
   "checkout_url",
+  "cart_items",
 ];
 
 function escapeHtml(text) {
@@ -211,6 +225,7 @@ function placeholderValues(recipient = {}, companyName = "") {
     tracking_id: recipient.trackingId ?? recipient.tracking_id ?? "",
     company_name: recipient.company_name ?? companyName ?? "",
     checkout_url: recipient.checkoutUrl ?? recipient.checkout_url ?? "",
+    cart_items: recipient.cartItems ?? recipient.cart_items ?? "",
   };
 }
 
@@ -220,7 +235,7 @@ function fillPlaceholders(template, values, { html = false } = {}) {
     const name = key.toLowerCase();
     if (!PLACEHOLDERS.includes(name)) return whole;
     const value = String(values[name] ?? "");
-    return html ? escapeHtml(value) : value;
+    return html ? escapeHtml(value).replace(/\r?\n/g, "<br>") : value;
   });
 }
 
@@ -279,6 +294,7 @@ module.exports = {
   buildEmailRuleMatch,
   emailRecipientFromOrder,
   fillPlaceholders,
+  formatCartItems,
   filterLabel,
   htmlToText,
   normalizeEmail,

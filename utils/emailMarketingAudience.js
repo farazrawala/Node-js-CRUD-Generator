@@ -43,6 +43,7 @@ const CHECKOUT_FIELDS = {
   status: 1,
   abandoned_at: 1,
   abandoned_checkout_url: 1,
+  line_items: 1,
 };
 
 /** Collection a rule reads: abandoned_checkout for checkout sources, else order. */
@@ -69,6 +70,7 @@ function checkoutAsOrder(row) {
     integration_id: row.integration_id,
     abandoned_at: row.abandoned_at || null,
     abandoned_checkout_url: row.abandoned_checkout_url || "",
+    line_items: Array.isArray(row.line_items) ? row.line_items : [],
   };
 }
 

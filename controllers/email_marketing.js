@@ -167,6 +167,7 @@ const SAMPLE = {
   order_total: 4248,
   store_name: "My Store",
   tracking_id: "LE123456789",
+  cart_items: "2 x Black Shirt - 2,400\n1 x Blue Jeans - 1,848",
 };
 
 const previewTemplate = handler("template preview", async (req, res, { companyId }) => {
