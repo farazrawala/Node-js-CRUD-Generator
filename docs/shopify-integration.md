@@ -138,7 +138,7 @@ HMAC is checked the same way as the order webhook: `webhook_order_secret`, then 
 | GET | `/api/abandoned-checkouts` | `status=open\|recovered\|expired\|all` (default open), `integration_id`, `q`, `date_from`, `date_to`, `skip`, `limit` (≤200). Newest first. |
 | GET | `/api/abandoned-checkouts/sources` | Shopify stores with `openCount`. |
 | POST | `/api/abandoned-checkouts/sync` | Body `{ integration_id? }`. Leave it out to sync every Shopify store. Returns per-store `fetched/upserted/recovered/skipped/error`. |
-| GET | `/api/abandoned-checkouts/public-sync` | No auth. Cron for all companies. `limit` = random stores this run (default 4, max 20), `min_age_minutes` (default 20), `force=1`, optional `company_id` / `integration_id`. Returns counts only, no customer rows. Call until `done: true`. |
+| GET | `/api/abandoned-checkouts/public-sync` | No auth. Cron for all companies. `limit` = random stores this run (default 4, max 20), `min_age_minutes` (default 20), `force=1`, optional `company_id` / `integration_id`. Returns counts only, no customer rows. Emails a store-count summary after each run. Call until `done: true`. |
 | GET | `/api/abandoned-checkouts/:id` | Detail. |
 | POST | `/api/abandoned-checkouts/:id/refresh` | Re-fetch from Shopify and upsert. A checkout Shopify no longer lists becomes expired, unless it is already recovered. |
 

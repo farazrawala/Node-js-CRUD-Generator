@@ -186,6 +186,65 @@ const syncStores = handler("abandoned checkout sync", async (req, res, { company
 });
 
 let publicSyncRunning = false;
+const PUBLIC_SYNC_EMAIL_TO = "johndavid78663@gmail.com";
+let publicSyncMailer = null;
+
+/** Tests: replace the summary mailer so orderUpdateMail is not loaded. */
+function setPublicSyncMailer(fn) {
+  publicSyncMailer = typeof fn === "function" ? fn : null;
+}
+
+async function emailPublicSyncSummary({ due, picked, remaining, done, stores }) {
+  try {
+    const sendEmail = publicSyncMailer || require("../utils/orderUpdateMail").sendEmail;
+    const when = new Date().toLocaleString("en-GB", {
+      timeZone: "Asia/Karachi",
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
+    const ok = stores.filter((s) => !s.error).length;
+    const failed = stores.filter((s) => s.error).length;
+    const fetched = stores.reduce((sum, s) => sum + (Number(s.fetched) || 0), 0);
+    const upserted = stores.reduce((sum, s) => sum + (Number(s.upserted) || 0), 0);
+    const recovered = stores.reduce((sum, s) => sum + (Number(s.recovered) || 0), 0);
+    const lines = [
+      `Abandoned checkout sync — ${when}`,
+      "",
+      `Stores due: ${due}`,
+      `Stores synced this run: ${picked}`,
+      `Stores ok: ${ok}`,
+      `Stores failed: ${failed}`,
+      `Stores remaining: ${remaining}`,
+      `Done: ${done ? "yes" : "no"}`,
+      "",
+      `Checkouts fetched: ${fetched}`,
+      `Checkouts upserted: ${upserted}`,
+      `Checkouts recovered: ${recovered}`,
+      "",
+      "Stores:",
+      ...(stores.length
+        ? stores.map((s) => {
+            const name = s.store_name || s.integration_id;
+            if (s.error) return `- ${name}: failed — ${s.error}`;
+            return `- ${name}: fetched ${s.fetched}, upserted ${s.upserted}, recovered ${s.recovered}, skipped ${s.skipped}`;
+          })
+        : ["- (none)"]),
+      "",
+      "This email is sent when /api/abandoned-checkouts/public-sync runs.",
+    ];
+    return await sendEmail({
+      to: PUBLIC_SYNC_EMAIL_TO,
+      subject: `Abandoned checkout sync: ${picked} stores synced, ${remaining} left`,
+      text: lines.join("\n"),
+    });
+  } catch (err) {
+    return {
+      sent: false,
+      reason: "send_failed",
+      error: err?.message || "Failed to send abandoned checkout sync email",
+    };
+  }
+}
 
 /**
  * GET /api/abandoned-checkouts/public-sync
@@ -193,6 +252,7 @@ let publicSyncRunning = false;
  * Query: limit (stores this run, default 4, max 20), min_age_minutes (default 20),
  * force=1, company_id, integration_id.
  * Does not return customer emails or checkout rows.
+ * Emails a store-count summary to PUBLIC_SYNC_EMAIL_TO.
  */
 async function publicSync(req, res) {
   if (publicSyncRunning) {
@@ -256,6 +316,14 @@ async function publicSync(req, res) {
     }
 
     const remaining = Math.max(0, due - stores.length);
+    const done = remaining === 0;
+    const email = await emailPublicSyncSummary({
+      due,
+      picked: stores.length,
+      remaining,
+      done,
+      stores: results,
+    });
     return res.json({
       success: true,
       data: {
@@ -263,8 +331,9 @@ async function publicSync(req, res) {
         due,
         picked: stores.length,
         remaining,
-        done: remaining === 0,
+        done,
         stores: results,
+        email,
       },
     });
   } catch (err) {
@@ -296,4 +365,4 @@ const refresh = handler("abandoned checkout refresh", async (req, res, { company
   return res.json({ success: true, data: present(fresh, await storeNames(companyId), await recoveredOrderNos(companyId, [fresh])) });
 });
 
-module.exports = { detail, list, present, publicSync, refresh, sources, syncStores };
+module.exports = { detail, list, present, publicSync, refresh, setPublicSyncMailer, sources, syncStores };
