@@ -1039,9 +1039,10 @@ async function fetch_courier_status(req, res, process) {
       result?.order_no ||
       process?.order_id?.order_no ||
       String(orderId);
+    const staleNote = result?.stale ? " (stale, courier unavailable)" : "";
     const remarks = cn
-      ? `Courier status for ${orderNo} (${cn}): ${statusLabel}`
-      : `Courier status for ${orderNo}: ${statusLabel}`;
+      ? `Courier status for ${orderNo} (${cn}): ${statusLabel}${staleNote}`
+      : `Courier status for ${orderNo}: ${statusLabel}${staleNote}`;
     await markProcessOutcome(process._id, "completed", remarks);
     return res.status(200).json({
       success: true,
@@ -1051,6 +1052,12 @@ async function fetch_courier_status(req, res, process) {
     });
   } catch (err) {
     const msg = extractProcessErrorMessage(err) || "Courier status fetch failed.";
+    try {
+      const CourierService = require("../src/services/CourierService");
+      await CourierService.touchTrackingSync(orderId);
+    } catch (_) {
+      /* keep the original fetch error */
+    }
     await markProcessOutcome(process._id, "failed", msg);
     return res.status(err.httpStatus || err.status || 500).json({
       success: false,

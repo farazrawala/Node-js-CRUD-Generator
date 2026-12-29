@@ -10879,8 +10879,8 @@ async function order_sync_critical_tag(req, res) {
  * GET /api/order/public-stale-tracking-orders
  * No auth. Orders whose last_tracking_sync is at least `hours` old (default 3).
  * Query: hours, company_id, include_never_synced, require_tracking_number,
- * limit (1–2000, default 100) — picks a random sample of that many matching orders,
- * process=1 (queue fetch_courier_status for each sampled order; emails queue summary)
+ * limit (1–2000, default 100) — random sample when listing; oldest stale first when process=1
+ * process=1 (queue fetch_courier_status for each picked order; emails queue summary)
  */
 const STALE_TRACKING_QUEUE_EMAIL_TO = "johndavid78663@gmail.com";
 
@@ -10923,6 +10923,8 @@ async function emailStaleTrackingQueueSummary({
       `Order nos already in queue (skipped): ${formatOrderNos(skippedOrderNos)}`,
       `Order nos failed to queue: ${formatOrderNos(failedOrderNos)}`,
       "",
+      "Left is counted before these jobs finish.",
+      "A failed courier lookup still updates last_tracking_sync, so the same orders wait until the hours threshold before they are queued again.",
       "This email is sent when process=1 is used on /order/public-stale-tracking-orders.",
     ];
     return await sendEmail({
@@ -11012,14 +11014,20 @@ async function getPublicStaleTrackingOrders(req, res) {
       last_courier_activity: 1,
     };
 
-    // Random `limit` orders from the full matching set (e.g. 100 stale → pick 5).
+    // Queue runs take the oldest stale orders first so the pool drains.
+    // Listing without process=1 still returns a random sample.
     const [total, rows] = await Promise.all([
       Order.countDocuments(filter),
-      Order.aggregate([
-        { $match: filter },
-        { $sample: { size: limit } },
-        { $project: selectFields },
-      ]),
+      queueProcesses
+        ? Order.find(filter, selectFields)
+            .sort({ last_tracking_sync: 1, _id: 1 })
+            .limit(limit)
+            .lean()
+        : Order.aggregate([
+            { $match: filter },
+            { $sample: { size: limit } },
+            { $project: selectFields },
+          ]),
     ]);
 
     let processResult = null;

@@ -1053,15 +1053,61 @@ async function queueWooTrackingPushAfterCourierPoll(shipment, options = {}) {
  * @param {string} orderId
  * @param {object} [options]
  */
-async function getTracking(orderId, options = {}) {
-  const shipment = await CourierShipment.findOne({
+async function findShipmentForOrder(orderId, options = {}) {
+  const companyFilter = options.companyId ? { company_id: options.companyId } : {};
+  let shipment = await CourierShipment.findOne({
     order_id: orderId,
     deletedAt: null,
-    ...(options.companyId ? { company_id: options.companyId } : {}),
+    ...companyFilter,
   })
     .sort({ created_at: -1 })
     .lean();
+  if (shipment) return shipment;
 
+  const Order = mongoose.model("order");
+  const order = await Order.findOne({
+    _id: orderId,
+    deletedAt: null,
+    ...companyFilter,
+  })
+    .select("courier_tracking_number tracking_number company_id")
+    .lean();
+  const trackingNumber = String(
+    order?.courier_tracking_number || order?.tracking_number || "",
+  ).trim();
+  if (!trackingNumber) return null;
+
+  return CourierShipment.findOne({
+    tracking_number: trackingNumber,
+    deletedAt: null,
+    ...(options.companyId || order?.company_id
+      ? { company_id: options.companyId || order.company_id }
+      : {}),
+  })
+    .sort({ created_at: -1 })
+    .lean();
+}
+
+/** Record that tracking was attempted so stale-queue counts can move on. */
+async function touchTrackingSync(orderId, shipmentId) {
+  const syncedAt = new Date();
+  if (shipmentId) {
+    await CourierShipment.updateOne(
+      { _id: shipmentId },
+      { $set: { last_tracking_sync: syncedAt } },
+    ).catch(() => {});
+  }
+  if (orderId) {
+    await mongoose
+      .model("order")
+      .updateOne({ _id: orderId }, { $set: { last_tracking_sync: syncedAt } })
+      .catch(() => {});
+  }
+  return syncedAt;
+}
+
+async function getTracking(orderId, options = {}) {
+  const shipment = await findShipmentForOrder(orderId, options);
   if (!shipment) throw shipmentNotFound(`order:${orderId}`);
 
   return refreshTrackingForShipment(shipment, options);
@@ -1839,6 +1885,10 @@ async function loadPreviousTrackingResponse(shipment, options = {}, err) {
     });
   }
 
+  // Same as the hourly sync job: a failed live lookup still counts as an
+  // attempt, otherwise the stale queue keeps recounting the same orders.
+  const syncedAt = await touchTrackingSync(shipment.order_id, shipment._id);
+
   return {
     success: true,
     stale: true,
@@ -1854,7 +1904,7 @@ async function loadPreviousTrackingResponse(shipment, options = {}, err) {
     tracking_details: trackingDetails,
     tracking: history,
     history,
-    last_tracking_sync: shipment.last_tracking_sync || null,
+    last_tracking_sync: syncedAt,
     last_tracking_activity_sync: order?.last_tracking_activity_sync || null,
     push_order_tracking: {
       queued: false,
@@ -3436,6 +3486,7 @@ module.exports = {
   createShipmentsBulk,
   getTracking,
   getTrackingByTrackingNumber,
+  touchTrackingSync,
   getCourierTrackingDirect,
   syncTrackingBulk,
   checkShipperAdvice,
