@@ -157,6 +157,11 @@ async function getStatus(companyId) {
     .sort({ connected_at: -1 })
     .lean();
   const missing = missingConfig(await appCredentials(companyId));
+  for (const row of rows) {
+    if (row.status === "connected" && !row.webhook_subscribed) {
+      resubscribe(companyId, row._id).catch((error) => warn("auto resubscribe", error));
+    }
+  }
   return {
     configured: missing.length === 0,
     missing_config: missing,
@@ -599,7 +604,11 @@ async function syncConnection(companyId, connectionId, options = {}) {
   for (const platform of ["messenger", "instagram"]) {
     if (platform === "instagram" && !connection.instagram_business_account_id) continue;
     try {
-      result[platform] = await syncPlatform(connection, token, platform, limits);
+      const platformLimits =
+        platform === "instagram"
+          ? { ...limits, maxConversations: Math.min(limits.maxConversations, 15), messagesPerConversation: Math.min(limits.messagesPerConversation, 8) }
+          : limits;
+      result[platform] = await syncPlatform(connection, token, platform, platformLimits);
     } catch (error) {
       warn(`sync ${platform}`, error);
       errors.push(`${platform}: ${error.message}`);
@@ -617,6 +626,11 @@ async function syncConnection(companyId, connectionId, options = {}) {
   connection.last_error = errors.join(" | ").slice(0, 1000);
   if (!errors.length && connection.status === "error") connection.status = "connected";
   await connection.save();
+  try {
+    result.bot_replies = await bot().replyPendingInbound(connection);
+  } catch (error) {
+    warn("bot after sync", error);
+  }
   return result;
 }
 

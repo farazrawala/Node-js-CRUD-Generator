@@ -545,11 +545,35 @@ dbTest("bot preview and auto-reply stay on the linked store; staff reply pauses 
   const conversation = await SocialConversation.findOne();
   await service.reply(COMPANY_A, conversation._id, { text: "Staff here" });
   const session = await bot.getSession(COMPANY_A, conversation._id);
-  assert.equal(session.status, "human");
+  assert.equal(session.status, "bot");
+  assert.ok(session.last_staff_at);
 
   await service.ingestWebhook(inboundBody("mid.bot.2", "still there?"));
   await new Promise((resolve) => setTimeout(resolve, 200));
   assert.equal(await SocialMessage.countDocuments({ sent_by_bot: true }), 1);
+});
+
+dbTest("sync of a new inbound message lets the bot reply when webhooks missed it", async () => {
+  const connection = await seedConnection(COMPANY_A);
+  const store = await seedStore(COMPANY_A);
+  await service.mapConnection(COMPANY_A, connection._id, store._id);
+  await bot.saveSettings(COMPANY_A, connection._id, { enabled: true, mode: "auto", pause_on_staff_reply: false });
+  bot.setGenerate(async () => "Assalam o alaikum, Night Suit here.");
+  fakeFetch((url) => {
+    if (String(url).includes("/messages")) return { recipient_id: PSID, message_id: "mid.bot.sync" };
+    if (String(url).includes(`/${PAGE_ID}/conversations`) && String(url).includes("platform=messenger")) {
+      return { data: [{
+        id: "t_sync",
+        participants: { data: [{ id: PSID, name: "Ali Khan" }, { id: PAGE_ID, name: "Shop" }] },
+        messages: { data: [{ id: "mid.sync.1", created_time: new Date().toISOString(), from: { id: PSID }, to: { data: [{ id: PAGE_ID }] }, message: "price?" }] },
+      }] };
+    }
+    return { data: [] };
+  });
+  await service.syncCompany(COMPANY_A);
+  const outbound = await SocialMessage.find({ sent_by_bot: true });
+  assert.equal(outbound.length, 1);
+  assert.equal(outbound[0].text, "Assalam o alaikum, Night Suit here.");
 });
 
 test("connect URL carries a safe POS return address in the signed state", async () => {

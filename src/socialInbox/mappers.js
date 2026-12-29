@@ -171,10 +171,7 @@ function presentConnection(row) {
     webhook_subscribed_at: row.webhook_subscribed_at || null,
     last_webhook_at: row.last_webhook_at || null,
     last_webhook_error: row.last_webhook_error || "",
-    live:
-      row.status === "connected" &&
-      !row.last_webhook_error &&
-      !/Webhook subscription failed/i.test(row.last_error || ""),
+    live: Boolean(row.webhook_subscribed) && !row.last_webhook_error,
   };
 }
 

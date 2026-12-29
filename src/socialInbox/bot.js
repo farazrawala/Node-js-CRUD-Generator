@@ -575,7 +575,41 @@ async function pauseAfterStaffReply(companyId, conversationId) {
   if (!connection) return;
   const settings = await SocialBotSettings.findOne({ company_id: companyId, connection_id: connection._id });
   if (!settings?.pause_on_staff_reply) return;
-  await handoff(companyId, conversationId, "staff_reply");
+  const session = await ensureSession(conversation);
+  session.last_staff_at = new Date();
+  await session.save();
+}
+
+/** Replies to recent unanswered inbound messages, used when Sync imported them. */
+async function replyPendingInbound(connection) {
+  if (!connection?.integration_id) return 0;
+  const settings = await ensureSettings(connection);
+  if (!settings.enabled || settings.mode === "off") return 0;
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const conversations = await SocialConversation.find({
+    company_id: connection.company_id,
+    connection_id: connection._id,
+    last_direction: "inbound",
+    last_inbound_at: { $gte: since },
+  }).limit(20);
+  let ran = 0;
+  for (const conversation of conversations) {
+    const message = await SocialMessage.findOne({
+      company_id: connection.company_id,
+      conversation_id: conversation._id,
+      direction: "inbound",
+    }).sort({ sent_at: -1 });
+    if (!message) continue;
+    const already = await SocialBotLog.findOne({
+      company_id: connection.company_id,
+      conversation_id: conversation._id,
+      inbound_message_id: message.meta_message_id || String(message._id),
+    }).lean();
+    if (already) continue;
+    await handleInbound({ connection, conversation, message });
+    ran += 1;
+  }
+  return ran;
 }
 
 async function listLogs(companyId, query = {}) {
@@ -622,6 +656,7 @@ module.exports = {
   resumeBot,
   pauseAfterStaffReply,
   handleInbound,
+  replyPendingInbound,
   listLogs,
   seedForConnection,
   defaultSystemPrompt,
