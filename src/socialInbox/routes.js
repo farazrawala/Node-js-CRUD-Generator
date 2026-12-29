@@ -300,7 +300,12 @@ router.post(
 router.post(
   "/sync",
   wrap(async (req, res) => {
-    const data = await service.syncCompany(companyIdFromRequest(req), req.body?.connection_id);
+    const data = req.body?.live
+      ? await service.liveCatchUp({
+          companyId: companyIdFromRequest(req),
+          connectionId: req.body?.connection_id,
+        })
+      : await service.syncCompany(companyIdFromRequest(req), req.body?.connection_id);
     res.json({ success: true, message: "Sync finished.", data });
   }),
 );

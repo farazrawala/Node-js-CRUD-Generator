@@ -576,6 +576,35 @@ dbTest("sync of a new inbound message lets the bot reply when webhooks missed it
   assert.equal(outbound[0].text, "Assalam o alaikum, Night Suit here.");
 });
 
+dbTest("live catch-up imports a missed customer message and lets the bot reply", async () => {
+  const connection = await seedConnection(COMPANY_A);
+  const store = await seedStore(COMPANY_A);
+  await service.mapConnection(COMPANY_A, connection._id, store._id);
+  await bot.saveSettings(COMPANY_A, connection._id, { enabled: true, mode: "auto", pause_on_staff_reply: false });
+  bot.setGenerate(async () => "Night Suit can help with that.");
+  fakeFetch((url) => {
+    if (String(url).includes("/messages")) return { recipient_id: PSID, message_id: "mid.bot.livepoll" };
+    if (String(url).includes(`/${PAGE_ID}/conversations`) && String(url).includes("platform=messenger")) {
+      return { data: [{
+        id: "t_live",
+        participants: { data: [{ id: PSID, name: "Ali Khan" }, { id: PAGE_ID, name: "Shop" }] },
+        messages: { data: [{ id: "mid.livepoll.1", created_time: new Date().toISOString(), from: { id: PSID }, to: { data: [{ id: PAGE_ID }] }, message: "Koi acha suit btao" }] },
+      }] };
+    }
+    return { data: [] };
+  });
+  const first = await service.liveCatchUp({ companyId: COMPANY_A });
+  assert.equal(first.ran, 1);
+  const inbound = await SocialMessage.findOne({ meta_message_id: "mid.livepoll.1" });
+  assert.equal(inbound.text, "Koi acha suit btao");
+  const outbound = await SocialMessage.find({ sent_by_bot: true });
+  assert.equal(outbound.length, 1);
+
+  await SocialConnection.updateOne({ _id: connection._id }, { $set: { last_webhook_at: new Date() } });
+  const skipped = await service.liveCatchUp({ companyId: COMPANY_A });
+  assert.equal(skipped.ran, 0);
+});
+
 test("connect URL carries a safe POS return address in the signed state", async () => {
   assert.equal(service.cleanReturnTo("https://pos.ordershub.pk/social-inbox/settings?x=1"), "https://pos.ordershub.pk/social-inbox/settings");
   assert.equal(service.cleanReturnTo("https://testv3.websitedemolynk.com/pos/social-inbox/settings"), "https://testv3.websitedemolynk.com/pos/social-inbox/settings");

@@ -56,6 +56,13 @@ function frontendUrl() {
   return raw.replace(/\/$/, "");
 }
 
+/** Public Meta callback. Derived from the OAuth redirect so the host stays the API, not the POS SPA. */
+function webhookCallbackUrl() {
+  const redirect = env("META_OAUTH_REDIRECT_URL");
+  if (!redirect) return "";
+  return redirect.replace(/\/callback\/?$/, "/webhook");
+}
+
 function configError(missing) {
   const error = new Error(
     `Social inbox is not configured on the server. Missing: ${missing.join(", ")}.`,
@@ -90,6 +97,7 @@ module.exports = {
   graphVersion,
   graphBaseUrl,
   frontendUrl,
+  webhookCallbackUrl,
   assertConfigured,
   missingConfig,
 };

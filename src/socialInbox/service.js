@@ -13,6 +13,7 @@ const {
   graphVersion,
   assertConfigured,
   missingConfig,
+  webhookCallbackUrl,
 } = require("./config");
 const { encryptToken, decryptToken } = require("./tokenCrypto");
 const { signState, verifyState } = require("./signatures");
@@ -165,6 +166,7 @@ async function getStatus(companyId) {
   return {
     configured: missing.length === 0,
     missing_config: missing,
+    webhook_url: webhookCallbackUrl(),
     connections: await enrichConnections(companyId, rows),
   };
 }
@@ -598,7 +600,12 @@ async function syncPlatform(connection, token, platform, { maxConversations, mes
 
 async function syncConnection(companyId, connectionId, options = {}) {
   const { connection, token } = await loadConnectionWithToken(companyId, connectionId);
-  const limits = { maxConversations: 50, messagesPerConversation: 25, ...options };
+  const live = Boolean(options.live);
+  const limits = {
+    maxConversations: live ? 12 : 50,
+    messagesPerConversation: live ? 8 : 25,
+    ...options,
+  };
   const result = { connection_id: String(connection._id), page_name: connection.page_name };
   const errors = [];
   for (const platform of ["messenger", "instagram"]) {
@@ -617,7 +624,8 @@ async function syncConnection(companyId, connectionId, options = {}) {
     }
   }
   // Post comments. A missing comment permission must not break message sync.
-  if (connection.status !== "error") {
+  // Live catch-up skips comments so a missed webhook can be filled quickly.
+  if (connection.status !== "error" && !live && !options.skipComments) {
     const commentSync = await comments.syncComments(connection, token);
     result.comments = commentSync.result;
     errors.push(...commentSync.errors);
@@ -634,7 +642,7 @@ async function syncConnection(companyId, connectionId, options = {}) {
   return result;
 }
 
-async function syncCompany(companyId, connectionId) {
+async function syncCompany(companyId, connectionId, options = {}) {
   const filter = { company_id: companyId, status: { $in: ["connected", "error"] } };
   if (connectionId) {
     assertObjectId(connectionId, "connection");
@@ -643,8 +651,43 @@ async function syncCompany(companyId, connectionId) {
   const rows = await SocialConnection.find(filter).select("_id").lean();
   if (!rows.length) throw httpError(409, "Connect a Facebook Page before syncing.");
   const results = [];
-  for (const row of rows) results.push(await syncConnection(companyId, row._id));
+  for (const row of rows) results.push(await syncConnection(companyId, row._id, options));
   return results;
+}
+
+const LIVE_WEBHOOK_FRESH_MS = 2 * 60 * 1000;
+
+/**
+ * Pulls recent conversations when Meta has not delivered a webhook lately.
+ * Used by the background job and by the inbox while a Page is waiting for
+ * its first live event. Bot replies still run through syncConnection.
+ */
+async function liveCatchUp({ companyId, connectionId, limit = 10 } = {}) {
+  const staleBefore = new Date(Date.now() - LIVE_WEBHOOK_FRESH_MS);
+  const filter = {
+    status: "connected",
+    $or: [{ last_webhook_at: null }, { last_webhook_at: { $lt: staleBefore } }],
+  };
+  if (companyId) filter.company_id = companyId;
+  if (connectionId) {
+    assertObjectId(connectionId, "connection");
+    filter._id = connectionId;
+  }
+  const rows = await SocialConnection.find(filter)
+    .sort({ last_sync_at: 1, _id: 1 })
+    .limit(Math.min(20, Math.max(1, Number(limit) || 10)))
+    .select("_id company_id")
+    .lean();
+  const results = [];
+  for (const row of rows) {
+    try {
+      results.push(await syncConnection(row.company_id, row._id, { live: true }));
+    } catch (error) {
+      warn("live catch-up", error);
+      results.push({ connection_id: String(row._id), error: error.message });
+    }
+  }
+  return { ran: results.length, results };
 }
 
 // ---- webhook ---------------------------------------------------------------
@@ -777,7 +820,15 @@ async function ingestWebhook(body, isTrusted = async () => true) {
     for (const connection of connections) {
       if (await isTrusted(connection.company_id)) trusted.push(connection);
     }
-    if (!trusted.length) continue;
+    if (!trusted.length) {
+      if (connections.length) {
+        await SocialConnection.updateMany(
+          { _id: { $in: connections.map((row) => row._id) } },
+          { $set: { last_webhook_error: "Meta webhook reached the server, but the app secret did not match." } },
+        );
+      }
+      continue;
+    }
     await SocialConnection.updateMany(
       { _id: { $in: trusted.map((row) => row._id) } },
       { $set: { last_webhook_at: new Date(), last_webhook_error: "" } },
@@ -1117,6 +1168,7 @@ module.exports = {
   syncConnection,
   syncCompany,
   catchUp,
+  liveCatchUp,
   ingestWebhook,
   listConversations,
   listMessages,
