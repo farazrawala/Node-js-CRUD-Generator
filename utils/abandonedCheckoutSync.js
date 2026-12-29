@@ -438,7 +438,49 @@ async function syncStore({ companyId, integrationId, userId = null, fetchPages =
     }
   }
   await expireStale({ companyId: integration.company_id });
+  await Integration.updateOne(
+    { _id: integration._id },
+    { $set: { last_abandoned_checkout_sync_at: new Date() } },
+  );
   return stats;
+}
+
+/**
+ * Shopify stores due for a public/cron abandoned-checkout pull.
+ * Picks a random sample of `limit` stores from the due set.
+ */
+async function listStoresDueForSync({
+  companyId = null,
+  integrationId = null,
+  limit = 4,
+  minAgeMinutes = 20,
+  force = false,
+} = {}) {
+  const filter = {
+    store_type: "shopify",
+    deletedAt: null,
+    status: { $ne: "inactive" },
+  };
+  if (companyId) filter.company_id = coalesceObjectId(companyId);
+  if (integrationId) filter._id = coalesceObjectId(integrationId);
+  if (!force) {
+    const cutoff = new Date(Date.now() - Math.max(0, minAgeMinutes) * 60 * 1000);
+    filter.$or = [
+      { last_abandoned_checkout_sync_at: null },
+      { last_abandoned_checkout_sync_at: { $exists: false } },
+      { last_abandoned_checkout_sync_at: { $lte: cutoff } },
+    ];
+  }
+  const cap = Math.min(20, Math.max(1, Number(limit) || 4));
+  const [due, stores] = await Promise.all([
+    Integration.countDocuments(filter),
+    Integration.aggregate([
+      { $match: filter },
+      { $sample: { size: cap } },
+      { $project: { name: 1, company_id: 1, last_abandoned_checkout_sync_at: 1 } },
+    ]),
+  ]);
+  return { due, stores };
 }
 
 module.exports = {
@@ -447,6 +489,7 @@ module.exports = {
   expireStale,
   fetchCheckoutPages,
   fetchOneCheckout,
+  listStoresDueForSync,
   loadShopifyIntegration,
   mapGraphqlCheckout,
   mapRestCheckout,

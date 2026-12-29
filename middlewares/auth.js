@@ -165,6 +165,9 @@ async function checkHeaderAuthentication(req, res, next) {
     "/order/public-stale-tracking-orders", // public stale courier sync list (no auth)
     "/api/order/public-stale-tracking-orders",
     "/pos_admin/api/order/public-stale-tracking-orders",
+    "/abandoned-checkouts/public-sync", // public abandoned-checkout cron (no auth)
+    "/api/abandoned-checkouts/public-sync",
+    "/pos_admin/api/abandoned-checkouts/public-sync",
     "/order/sync-critical-tag",
     "/api/order/sync-critical-tag",
     "/pos_admin/api/order/sync-critical-tag",

@@ -5,6 +5,7 @@
  *   GET  /                 list (status=open|recovered|expired|all, integration_id, q, date_from, date_to, skip, limit)
  *   GET  /sources          Shopify stores with open counts
  *   POST /sync             { integration_id? } sync one or all Shopify stores
+ *   GET  /public-sync      no auth; cron batch across every company/store
  *   GET  /:id              detail
  *   POST /:id/refresh      re-fetch from Shopify and upsert
  */
@@ -184,6 +185,96 @@ const syncStores = handler("abandoned checkout sync", async (req, res, { company
   return res.json({ success: true, data: { stores } });
 });
 
+let publicSyncRunning = false;
+
+/**
+ * GET /api/abandoned-checkouts/public-sync
+ * No auth. Syncs a random batch of Shopify stores across all companies.
+ * Query: limit (stores this run, default 4, max 20), min_age_minutes (default 20),
+ * force=1, company_id, integration_id.
+ * Does not return customer emails or checkout rows.
+ */
+async function publicSync(req, res) {
+  if (publicSyncRunning) {
+    return res.json({
+      success: true,
+      data: {
+        busy: true,
+        picked: 0,
+        remaining: null,
+        done: false,
+        stores: [],
+        message: "A public abandoned-checkout sync is already running",
+      },
+    });
+  }
+  publicSyncRunning = true;
+  try {
+    const q = req.query || {};
+    const companyId = q.company_id ? oid(q.company_id) : null;
+    const integrationId = q.integration_id ? oid(q.integration_id) : null;
+    if (q.company_id && !companyId) return fail(res, 400, "Invalid company_id");
+    if (q.integration_id && !integrationId) return fail(res, 400, "Invalid integration_id");
+
+    const limit = clampInt(q.limit, 4, 1, 20);
+    const minAge = clampInt(q.min_age_minutes, 20, 0, 24 * 60);
+    const force = ["1", "true", "yes"].includes(String(q.force || "").trim().toLowerCase());
+
+    const { due, stores } = await sync.listStoresDueForSync({
+      companyId,
+      integrationId,
+      limit,
+      minAgeMinutes: minAge,
+      force,
+    });
+
+    const results = [];
+    for (const store of stores) {
+      const row = {
+        company_id: String(store.company_id),
+        integration_id: String(store._id),
+        store_name: String(store.name || "").trim(),
+        fetched: 0,
+        upserted: 0,
+        recovered: 0,
+        skipped: 0,
+      };
+      try {
+        const stats = await sync.syncStore({
+          companyId: store.company_id,
+          integrationId: store._id,
+        });
+        Object.assign(row, stats);
+      } catch (err) {
+        row.error = String(err?.message || err).slice(0, 300);
+        await Integration.updateOne(
+          { _id: store._id },
+          { $set: { last_abandoned_checkout_sync_at: new Date() } },
+        );
+      }
+      results.push(row);
+    }
+
+    const remaining = Math.max(0, due - stores.length);
+    return res.json({
+      success: true,
+      data: {
+        busy: false,
+        due,
+        picked: stores.length,
+        remaining,
+        done: remaining === 0,
+        stores: results,
+      },
+    });
+  } catch (err) {
+    console.error("[abandoned-checkout] public sync failed:", err);
+    return fail(res, 500, "Abandoned checkout sync failed");
+  } finally {
+    publicSyncRunning = false;
+  }
+}
+
 const refresh = handler("abandoned checkout refresh", async (req, res, { companyId, userId }) => {
   const row = await findOwned(companyId, req.params.id);
   if (!row) return fail(res, 404, "Abandoned checkout not found");
@@ -205,4 +296,4 @@ const refresh = handler("abandoned checkout refresh", async (req, res, { company
   return res.json({ success: true, data: present(fresh, await storeNames(companyId), await recoveredOrderNos(companyId, [fresh])) });
 });
 
-module.exports = { detail, list, present, refresh, sources, syncStores };
+module.exports = { detail, list, present, publicSync, refresh, sources, syncStores };

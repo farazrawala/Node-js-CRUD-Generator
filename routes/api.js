@@ -932,6 +932,7 @@ const abandonedCheckoutCtrl = require("../controllers/abandoned_checkout");
 router.get("/abandoned-checkouts", abandonedCheckoutCtrl.list);
 router.get("/abandoned-checkouts/sources", abandonedCheckoutCtrl.sources);
 router.post("/abandoned-checkouts/sync", abandonedCheckoutCtrl.syncStores);
+router.get("/abandoned-checkouts/public-sync", abandonedCheckoutCtrl.publicSync);
 router.get("/abandoned-checkouts/:id", abandonedCheckoutCtrl.detail);
 router.post("/abandoned-checkouts/:id/refresh", abandonedCheckoutCtrl.refresh);
 require("../utils/abandonedCheckoutSync").startExpiryScheduler();
