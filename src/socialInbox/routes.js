@@ -12,6 +12,7 @@ const { env, frontendUrl } = require("./config");
 const { verifyWebhookSignature, verifyWebhookHandshake } = require("./signatures");
 const service = require("./service");
 const comments = require("./comments");
+const bot = require("./bot");
 const { anyAppSecret, appCredentials, getAppSettings, saveAppSettings } = require("./appCredentials");
 
 const router = express.Router();
@@ -102,6 +103,20 @@ router.post("/webhook", async (req, res) => {
   }
 });
 
+router.get("/public-catchup", async (req, res) => {
+  const token = env("META_VERIFY_TOKEN");
+  if (!token || String(req.query.token || "") !== token) {
+    return res.status(403).json({ success: false, message: "Catch-up token is invalid." });
+  }
+  try {
+    const data = await service.catchUp({ limit: req.query.limit });
+    return res.json({ success: true, message: "Catch-up finished.", data });
+  } catch (error) {
+    console.error("[social-inbox] catch-up:", error?.message || error);
+    return res.status(500).json({ success: false, message: "Catch-up failed." });
+  }
+});
+
 router.get("/callback", async (req, res) => {
   try {
     const outcome = await service.completeCallback(req.query);
@@ -156,6 +171,14 @@ router.put(
 );
 
 router.get(
+  "/integrations",
+  wrap(async (req, res) => {
+    const data = await service.listIntegrations(companyIdFromRequest(req));
+    res.json({ success: true, message: "Stores", data });
+  }),
+);
+
+router.get(
   "/connect-url",
   wrap(async (req, res) => {
     const url = await service.buildConnectUrl({
@@ -183,8 +206,86 @@ router.post(
       userIdFromRequest(req),
       req.body?.pending_id,
       req.body?.page_id,
+      req.body?.integration_id,
     );
     res.json({ success: true, message: `Connected ${data.page_name}.`, data });
+  }),
+);
+
+router.patch(
+  "/connections/:id",
+  wrap(async (req, res) => {
+    const data = await service.mapConnection(
+      companyIdFromRequest(req),
+      req.params.id,
+      req.body?.integration_id,
+    );
+    res.json({ success: true, message: "Store linked.", data });
+  }),
+);
+
+router.post(
+  "/connections/:id/resubscribe",
+  wrap(async (req, res) => {
+    const data = await service.resubscribe(companyIdFromRequest(req), req.params.id);
+    res.json({ success: true, message: "Live messages subscribed.", data });
+  }),
+);
+
+router.get(
+  "/connections/:id/bot-settings",
+  wrap(async (req, res) => {
+    const data = await bot.getSettings(companyIdFromRequest(req), req.params.id);
+    res.json({ success: true, message: "Bot settings", data });
+  }),
+);
+
+router.put(
+  "/connections/:id/bot-settings",
+  wrap(async (req, res) => {
+    const data = await bot.saveSettings(
+      companyIdFromRequest(req),
+      req.params.id,
+      req.body || {},
+      userIdFromRequest(req),
+    );
+    res.json({ success: true, message: "Bot settings saved.", data });
+  }),
+);
+
+router.get(
+  "/connections/:id/bot-prompt",
+  wrap(async (req, res) => {
+    const data = await bot.getPrompt(companyIdFromRequest(req), req.params.id);
+    res.json({ success: true, message: "Bot prompt", data });
+  }),
+);
+
+router.put(
+  "/connections/:id/bot-prompt",
+  wrap(async (req, res) => {
+    const data = await bot.savePrompt(companyIdFromRequest(req), req.params.id, req.body || {});
+    res.json({ success: true, message: "Bot prompt saved.", data });
+  }),
+);
+
+router.post(
+  "/connections/:id/bot-prompt/preview",
+  wrap(async (req, res) => {
+    const data = await bot.preview(
+      companyIdFromRequest(req),
+      req.params.id,
+      req.body?.sample_customer_message,
+    );
+    res.json({ success: true, message: "Preview ready.", data });
+  }),
+);
+
+router.get(
+  "/bot-logs",
+  wrap(async (req, res) => {
+    const data = await bot.listLogs(companyIdFromRequest(req), req.query);
+    res.json({ success: true, message: "Bot logs", data });
   }),
 );
 
@@ -236,6 +337,30 @@ router.post(
       userId: userIdFromRequest(req),
     });
     res.json({ success: true, message: "Reply sent.", data: { messages } });
+  }),
+);
+
+router.get(
+  "/conversations/:id/bot-session",
+  wrap(async (req, res) => {
+    const data = await bot.getSession(companyIdFromRequest(req), req.params.id);
+    res.json({ success: true, message: "Bot session", data });
+  }),
+);
+
+router.post(
+  "/conversations/:id/handoff",
+  wrap(async (req, res) => {
+    const data = await bot.handoff(companyIdFromRequest(req), req.params.id, req.body?.reason);
+    res.json({ success: true, message: "A staff member has this chat.", data });
+  }),
+);
+
+router.post(
+  "/conversations/:id/resume-bot",
+  wrap(async (req, res) => {
+    const data = await bot.resumeBot(companyIdFromRequest(req), req.params.id);
+    res.json({ success: true, message: "Bot resumed.", data });
   }),
 );
 

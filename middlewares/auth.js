@@ -266,6 +266,8 @@ async function checkHeaderAuthentication(req, res, next) {
     "/api/social-inbox/webhook",
     "/social-inbox/callback",
     "/api/social-inbox/callback",
+    "/social-inbox/public-catchup",
+    "/api/social-inbox/public-catchup",
     // SMS worker routes (public, company_id query — same pattern as whatsapp_message)
     "/sms_message/on-hold",
     "/api/sms_message/on-hold",

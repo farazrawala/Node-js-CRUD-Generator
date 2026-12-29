@@ -45,11 +45,27 @@ const connectionSchema = new Schema(
     last_error: { type: String, default: "" },
     /** CONNECTION_FEATURES_VERSION the Page was last connected under. 0 = before comments. */
     features_version: { type: Number, default: 0 },
+    /** Store this Page answers for. One connected Page maps to one integration. */
+    integration_id: { type: Schema.Types.ObjectId, ref: "integration", default: null, index: true },
+    webhook_subscribed: { type: Boolean, default: false },
+    webhook_subscribed_at: { type: Date, default: null },
+    last_webhook_at: { type: Date, default: null },
+    last_webhook_error: { type: String, default: "" },
   },
   { timestamps, collection: "social_connection" },
 );
 connectionSchema.index({ company_id: 1, page_id: 1 }, { unique: true });
 connectionSchema.index({ page_id: 1, status: 1 });
+connectionSchema.index(
+  { company_id: 1, integration_id: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: "connected",
+      integration_id: { $type: "objectId" },
+    },
+  },
+);
 
 const conversationSchema = new Schema(
   {
@@ -70,6 +86,8 @@ const conversationSchema = new Schema(
     last_direction: { type: String, enum: ["inbound", "outbound", ""], default: "" },
     last_inbound_at: { type: Date, default: null },
     unread_count: { type: Number, default: 0, min: 0 },
+    bot_draft: { type: String, default: "" },
+    bot_session_status: { type: String, enum: ["bot", "human", "paused"], default: "bot" },
   },
   { timestamps, collection: "social_conversation" },
 );
@@ -121,6 +139,7 @@ const messageSchema = new Schema(
     error_message: { type: String, default: "" },
     reply_to_mid: { type: String, default: "" },
     sent_by: { type: Schema.Types.ObjectId, ref: "user" },
+    sent_by_bot: { type: Boolean, default: false },
   },
   { timestamps, collection: "social_message" },
 );
@@ -229,12 +248,102 @@ const pendingSchema = new Schema(
 );
 pendingSchema.index({ expires_at: 1 }, { expireAfterSeconds: 0 });
 
+const botSettingsSchema = new Schema(
+  {
+    company_id: companyRef,
+    connection_id: { type: Schema.Types.ObjectId, ref: "social_connection", required: true },
+    integration_id: { type: Schema.Types.ObjectId, ref: "integration", default: null },
+    enabled: { type: Boolean, default: false },
+    mode: { type: String, enum: ["off", "suggest", "auto"], default: "off" },
+    timezone: { type: String, default: "Asia/Karachi" },
+    business_hours: {
+      type: [
+        new Schema(
+          {
+            day: { type: Number, min: 0, max: 6 },
+            start: { type: String, default: "09:00" },
+            end: { type: String, default: "21:00" },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    away_message: { type: String, default: "" },
+    handoff_keywords: { type: [String], default: ["agent", "human", "staff"] },
+    pause_on_staff_reply: { type: Boolean, default: true },
+    pause_minutes_after_staff: { type: Number, default: 30, min: 0 },
+    language: { type: String, enum: ["en", "ur", "auto"], default: "auto" },
+    updated_by: { type: Schema.Types.ObjectId, ref: "user" },
+  },
+  { timestamps, collection: "social_bot_settings" },
+);
+botSettingsSchema.index({ company_id: 1, connection_id: 1 }, { unique: true });
+
+const botPromptSchema = new Schema(
+  {
+    company_id: companyRef,
+    connection_id: { type: Schema.Types.ObjectId, ref: "social_connection", required: true },
+    integration_id: { type: Schema.Types.ObjectId, ref: "integration", default: null },
+    system_prompt: { type: String, default: "" },
+    store_instructions: { type: String, default: "" },
+    faq: {
+      type: [new Schema({ q: String, a: String }, { _id: false })],
+      default: [],
+    },
+    forbidden_topics: { type: String, default: "" },
+    fallback_message: { type: String, default: "" },
+    version: { type: Number, default: 1 },
+    is_active: { type: Boolean, default: true },
+  },
+  { timestamps, collection: "social_bot_prompt" },
+);
+botPromptSchema.index({ company_id: 1, connection_id: 1, is_active: 1 });
+
+const botSessionSchema = new Schema(
+  {
+    company_id: companyRef,
+    conversation_id: { type: Schema.Types.ObjectId, ref: "social_conversation", required: true },
+    connection_id: { type: Schema.Types.ObjectId, ref: "social_connection", required: true },
+    status: { type: String, enum: ["bot", "human", "paused"], default: "bot" },
+    last_bot_at: { type: Date, default: null },
+    last_staff_at: { type: Date, default: null },
+    last_away_at: { type: Date, default: null },
+    handoff_reason: { type: String, default: "" },
+  },
+  { timestamps, collection: "social_bot_session" },
+);
+botSessionSchema.index({ company_id: 1, conversation_id: 1 }, { unique: true });
+
+const botLogSchema = new Schema(
+  {
+    company_id: companyRef,
+    connection_id: { type: Schema.Types.ObjectId, ref: "social_connection", required: true },
+    conversation_id: { type: Schema.Types.ObjectId, ref: "social_conversation", default: null },
+    inbound_message_id: { type: String, default: "" },
+    prompt_version: { type: Number, default: 0 },
+    tools_used: { type: [String], default: [] },
+    draft_text: { type: String, default: "" },
+    sent_text: { type: String, default: "" },
+    mode: { type: String, default: "" },
+    error: { type: String, default: "" },
+    latency_ms: { type: Number, default: 0 },
+  },
+  { timestamps, collection: "social_bot_log" },
+);
+botLogSchema.index({ company_id: 1, connection_id: 1, created_at: -1 });
+botLogSchema.index({ company_id: 1, conversation_id: 1, created_at: -1 });
+
 const SocialConnection = register("social_connection", connectionSchema);
 const SocialConversation = register("social_conversation", conversationSchema);
 const SocialMessage = register("social_message", messageSchema);
 const SocialOAuthPending = register("social_oauth_pending", pendingSchema);
 const SocialCommentThread = register("social_comment_thread", commentThreadSchema);
 const SocialComment = register("social_comment", commentSchema);
+const SocialBotSettings = register("social_bot_settings", botSettingsSchema);
+const SocialBotPrompt = register("social_bot_prompt", botPromptSchema);
+const SocialBotSession = register("social_bot_session", botSessionSchema);
+const SocialBotLog = register("social_bot_log", botLogSchema);
 
 module.exports = {
   PLATFORMS,
@@ -244,4 +353,8 @@ module.exports = {
   SocialOAuthPending,
   SocialCommentThread,
   SocialComment,
+  SocialBotSettings,
+  SocialBotPrompt,
+  SocialBotSession,
+  SocialBotLog,
 };

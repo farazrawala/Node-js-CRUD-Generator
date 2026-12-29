@@ -37,8 +37,10 @@ const {
 } = require("./mappers");
 const { upsertConversation, upsertMessage, touchConversation, isDuplicateKey } = require("./store");
 const comments = require("./comments");
+const Integration = require("../../models/integration");
 
 const PENDING_TTL_MS = 15 * 60 * 1000;
+const bot = () => require("./bot");
 
 function httpError(status, message, code) {
   const error = new Error(message);
@@ -62,6 +64,91 @@ function warn(scope, error) {
 
 // ---- status / connect ------------------------------------------------------
 
+async function storeMap(companyId, ids) {
+  const unique = [...new Set((ids || []).filter(Boolean).map(String))];
+  if (!unique.length) return new Map();
+  const rows = await Integration.find({
+    _id: { $in: unique },
+    company_id: companyId,
+    deletedAt: null,
+  })
+    .select("name store_type url")
+    .lean();
+  return new Map(rows.map((row) => [String(row._id), row]));
+}
+
+async function connectionMap(companyId) {
+  const rows = await SocialConnection.find({
+    company_id: companyId,
+    status: { $in: ["connected", "error"] },
+  }).lean();
+  const stores = await storeMap(
+    companyId,
+    rows.map((row) => row.integration_id),
+  );
+  return new Map(
+    rows.map((row) => {
+      const store = row.integration_id ? stores.get(String(row.integration_id)) : null;
+      return [
+        String(row._id),
+        {
+          ...row,
+          page_name: row.page_name || "",
+          integration_name: store?.name || "",
+          store_type: store?.store_type || "",
+          store_url: store?.url || "",
+        },
+      ];
+    }),
+  );
+}
+
+function attachStore(row, connections) {
+  const connection = connections.get(String(row.connection_id));
+  if (!connection) return row;
+  return {
+    ...row,
+    page_name: connection.page_name || "",
+    integration_id: connection.integration_id || null,
+    integration_name: connection.integration_name || "",
+  };
+}
+
+async function enrichConnections(companyId, rows) {
+  const stores = await storeMap(
+    companyId,
+    rows.map((row) => row.integration_id),
+  );
+  return rows.map((row) => {
+    const store = row.integration_id ? stores.get(String(row.integration_id)) : null;
+    return presentConnection({
+      ...row,
+      integration_name: store?.name || "",
+      store_type: store?.store_type || "",
+      store_url: store?.url || "",
+    });
+  });
+}
+
+async function requireCompanyIntegration(companyId, integrationId) {
+  if (!integrationId) {
+    throw httpError(400, "Choose the store this Facebook Page belongs to.", "integration_required");
+  }
+  assertObjectId(integrationId, "store");
+  const store = await Integration.findOne({
+    _id: integrationId,
+    company_id: companyId,
+    deletedAt: null,
+  }).lean();
+  if (!store) throw httpError(404, "That store was not found for this company.");
+  const taken = await SocialConnection.findOne({
+    company_id: companyId,
+    integration_id: store._id,
+    status: "connected",
+  }).lean();
+  return { store, taken };
+}
+
 async function getStatus(companyId) {
   const rows = await SocialConnection.find({
     company_id: companyId,
@@ -73,8 +160,36 @@ async function getStatus(companyId) {
   return {
     configured: missing.length === 0,
     missing_config: missing,
-    connections: rows.map(presentConnection),
+    connections: await enrichConnections(companyId, rows),
   };
+}
+
+async function listIntegrations(companyId) {
+  const [stores, connections] = await Promise.all([
+    Integration.find({ company_id: companyId, deletedAt: null, status: "active" })
+      .select("name store_type url")
+      .sort({ name: 1 })
+      .lean(),
+    SocialConnection.find({
+      company_id: companyId,
+      status: "connected",
+      integration_id: { $ne: null },
+    })
+      .select("integration_id page_id page_name")
+      .lean(),
+  ]);
+  const linked = new Map(connections.map((row) => [String(row.integration_id), row]));
+  return stores.map((store) => {
+    const page = linked.get(String(store._id));
+    return {
+      id: String(store._id),
+      name: store.name,
+      store_type: store.store_type,
+      url: store.url,
+      already_linked_page_id: page ? page.page_id : null,
+      already_linked_page_name: page ? page.page_name : null,
+    };
+  });
 }
 
 /** Throws a 503 naming what is missing, else returns the company's app id and secret. */
@@ -171,13 +286,70 @@ async function savePageConnection({ companyId, userId, facebookUserId, page, tok
   try {
     await subscribePage(summary.id, page.access_token);
     connection.features_version = CONNECTION_FEATURES_VERSION;
+    connection.webhook_subscribed = true;
+    connection.webhook_subscribed_at = new Date();
+    connection.last_webhook_error = "";
     await connection.save();
   } catch (error) {
     warn("subscribe page", error);
+    connection.webhook_subscribed = false;
+    connection.last_webhook_error = String(error.message || "Webhook subscription failed").slice(0, 500);
     connection.last_error = `Webhook subscription failed: ${error.message}`;
     await connection.save();
   }
   return connection;
+}
+
+async function mapConnection(companyId, connectionId, integrationId) {
+  assertObjectId(connectionId, "connection");
+  const connection = await SocialConnection.findOne({
+    _id: connectionId,
+    company_id: companyId,
+    status: { $in: ["connected", "error"] },
+  });
+  if (!connection) throw httpError(404, "Facebook Page connection not found.");
+  const { store, taken } = await requireCompanyIntegration(companyId, integrationId);
+  if (taken && String(taken._id) !== String(connection._id)) {
+    throw httpError(
+      409,
+      `${store.name} is already linked to ${taken.page_name || "another Page"}.`,
+      "integration_already_linked",
+    );
+  }
+  connection.integration_id = store._id;
+  try {
+    await connection.save();
+  } catch (error) {
+    if (isDuplicateKey(error)) {
+      throw httpError(409, `${store.name} is already linked to another Page.`, "integration_already_linked");
+    }
+    throw error;
+  }
+  await bot().seedForConnection(connection);
+  const [presented] = await enrichConnections(companyId, [connection.toObject()]);
+  return presented;
+}
+
+async function resubscribe(companyId, connectionId) {
+  const { connection, token } = await loadConnectionWithToken(companyId, connectionId);
+  try {
+    await subscribePage(connection.page_id, token);
+    connection.webhook_subscribed = true;
+    connection.webhook_subscribed_at = new Date();
+    connection.last_webhook_error = "";
+    connection.features_version = CONNECTION_FEATURES_VERSION;
+    if (connection.last_error && /Webhook subscription failed/i.test(connection.last_error)) {
+      connection.last_error = "";
+    }
+    await connection.save();
+  } catch (error) {
+    connection.webhook_subscribed = false;
+    connection.last_webhook_error = String(error.message || "Webhook subscription failed").slice(0, 500);
+    await connection.save();
+    throw httpError(400, `Could not subscribe this Page to live messages: ${error.message}`);
+  }
+  const [presented] = await enrichConnections(companyId, [connection.toObject()]);
+  return presented;
 }
 
 /**
@@ -239,6 +411,7 @@ async function finishCallback(query, app, state) {
       page: pages[0],
       tokenExpiresAt: null,
     });
+    syncConnection(companyId, connection._id).catch((error) => warn("initial sync", error));
     return { result: "connected", connection, returnTo: state.return_to || "" };
   }
 
@@ -270,7 +443,7 @@ async function getPendingPages(companyId, pendingId) {
   return { pending_id: String(pending._id), pages: pending.pages };
 }
 
-async function connectPendingPage(companyId, userId, pendingId, pageId) {
+async function connectPendingPage(companyId, userId, pendingId, pageId, integrationId) {
   const pending = await loadPending(companyId, pendingId);
   if (!pending.pages.some((page) => page.id === String(pageId))) {
     throw httpError(400, "That Page was not part of this Facebook login.");
@@ -286,7 +459,11 @@ async function connectPendingPage(companyId, userId, pendingId, pageId) {
     tokenExpiresAt: null,
   });
   await SocialOAuthPending.deleteOne({ _id: pending._id });
-  return presentConnection(connection.toObject());
+  if (integrationId) await mapConnection(companyId, connection._id, integrationId);
+  syncConnection(companyId, connection._id).catch((error) => warn("initial sync", error));
+  const fresh = await SocialConnection.findById(connection._id).lean();
+  const [presented] = await enrichConnections(companyId, [fresh]);
+  return presented;
 }
 
 async function disconnect(companyId, connectionId) {
@@ -315,6 +492,8 @@ async function disconnect(companyId, connectionId) {
     row.status = "disconnected";
     row.page_access_token = "";
     row.disconnected_at = new Date();
+    row.integration_id = null;
+    row.webhook_subscribed = false;
     await row.save();
   }
   return rows.map((row) => presentConnection(row.toObject()));
@@ -552,7 +731,14 @@ async function handleEvent(connection, platform, ownId, event) {
     }
   }
   const { message, inserted } = await upsertMessage(conversation, data);
-  await touchConversation(conversation, message, { countUnread: inserted });
+  const fresh = await touchConversation(conversation, message, { countUnread: inserted });
+  if (inserted && data.direction === "inbound") {
+    setImmediate(() => {
+      bot()
+        .handleInbound({ connection, conversation: fresh || conversation, message })
+        .catch((error) => warn("bot inbound", error));
+    });
+  }
 }
 
 /**
@@ -578,6 +764,10 @@ async function ingestWebhook(body, isTrusted = async () => true) {
       if (await isTrusted(connection.company_id)) trusted.push(connection);
     }
     if (!trusted.length) continue;
+    await SocialConnection.updateMany(
+      { _id: { $in: trusted.map((row) => row._id) } },
+      { $set: { last_webhook_at: new Date(), last_webhook_error: "" } },
+    );
     const ownIds = new Set(
       [trusted[0].page_id, trusted[0].instagram_business_account_id].filter(Boolean).map(String),
     );
@@ -623,10 +813,27 @@ async function connectedIds(companyId) {
   return rows.map((row) => row._id);
 }
 
+async function scopedConnectionIds(companyId, query = {}) {
+  const connections = await connectionMap(companyId);
+  let ids = [...connections.values()].map((row) => row._id);
+  if (query.connection_id) {
+    assertObjectId(query.connection_id, "connection");
+    ids = ids.filter((id) => String(id) === String(query.connection_id));
+  }
+  if (query.integration_id) {
+    assertObjectId(query.integration_id, "store");
+    ids = [...connections.values()]
+      .filter((row) => String(row.integration_id || "") === String(query.integration_id))
+      .map((row) => row._id);
+  }
+  return { ids, connections };
+}
+
 async function listConversations(companyId, query = {}) {
   const page = Math.max(1, parseInt(query.page, 10) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 30));
-  const filter = { company_id: companyId, connection_id: { $in: await connectedIds(companyId) } };
+  const { ids, connections } = await scopedConnectionIds(companyId, query);
+  const filter = { company_id: companyId, connection_id: { $in: ids } };
   if (query.platform === "messenger" || query.platform === "instagram") {
     filter.platform = query.platform;
   }
@@ -647,7 +854,7 @@ async function listConversations(companyId, query = {}) {
   ]);
   const unreadBy = Object.fromEntries(unread.map((row) => [row._id, row.unread]));
   return {
-    data: rows.map((row) => presentConversation(row)),
+    data: rows.map((row) => presentConversation(attachStore(row, connections))),
     pagination: { page, limit, total, total_pages: Math.ceil(total / limit) },
     unread: {
       all: (unreadBy.messenger || 0) + (unreadBy.instagram || 0),
@@ -680,8 +887,9 @@ async function listMessages(companyId, conversationId, query = {}) {
       .lean(),
     SocialMessage.countDocuments(filter),
   ]);
+  const connections = await connectionMap(companyId);
   return {
-    conversation: presentConversation(conversation.toObject()),
+    conversation: presentConversation(attachStore(conversation.toObject(), connections)),
     data: rows.reverse().map(presentMessage),
     pagination: { page, limit, total, total_pages: Math.ceil(total / limit) },
   };
@@ -703,7 +911,7 @@ function buildMessagePayload({ text, imageUrl }) {
   return { text };
 }
 
-async function sendOne({ connection, token, conversation, text, imageUrl, file, replyToMid, userId }) {
+async function sendOne({ connection, token, conversation, text, imageUrl, file, replyToMid, userId, bot: fromBot }) {
   const pending = await SocialMessage.create({
     company_id: conversation.company_id,
     conversation_id: conversation._id,
@@ -724,6 +932,7 @@ async function sendOne({ connection, token, conversation, text, imageUrl, file, 
     status: "sending",
     reply_to_mid: replyToMid || "",
     sent_by: userId,
+    sent_by_bot: Boolean(fromBot),
   });
 
   let result;
@@ -788,7 +997,7 @@ async function sendOne({ connection, token, conversation, text, imageUrl, file, 
  * Sends a reply with the company's own Page token. A conversation id from
  * another company is not found.
  */
-async function reply(companyId, conversationId, { text, imageUrl, file, replyToMid, userId }) {
+async function reply(companyId, conversationId, { text, imageUrl, file, replyToMid, userId, bot: fromBot }) {
   const conversation = await loadConversation(companyId, conversationId);
   const cleanText = String(text || "").trim();
   const cleanUrl = String(imageUrl || "").trim();
@@ -817,7 +1026,16 @@ async function reply(companyId, conversationId, { text, imageUrl, file, replyToM
   const messages = [];
   if (file || cleanUrl) {
     messages.push(
-      await sendOne({ connection, token, conversation, imageUrl: cleanUrl, file, replyToMid, userId }),
+      await sendOne({
+        connection,
+        token,
+        conversation,
+        imageUrl: cleanUrl,
+        file,
+        replyToMid,
+        userId,
+        bot: fromBot,
+      }),
     );
   }
   if (cleanText) {
@@ -829,16 +1047,52 @@ async function reply(companyId, conversationId, { text, imageUrl, file, replyToM
         text: cleanText,
         replyToMid: messages.length ? "" : replyToMid,
         userId,
+        bot: fromBot,
       }),
     );
   }
+  if (!fromBot) {
+    await bot()
+      .pauseAfterStaffReply(companyId, conversation._id)
+      .catch((error) => warn("bot pause", error));
+    await SocialConversation.updateOne(
+      { _id: conversation._id, company_id: companyId },
+      { $set: { bot_draft: "" } },
+    );
+  }
   return messages;
+}
+
+async function catchUp({ limit = 5 } = {}) {
+  const rows = await SocialConnection.find({ status: "connected" })
+    .sort({ last_sync_at: 1, _id: 1 })
+    .limit(Math.min(20, Math.max(1, Number(limit) || 5)))
+    .select("_id company_id")
+    .lean();
+  const results = [];
+  for (const row of rows) {
+    try {
+      results.push(
+        await syncConnection(row.company_id, row._id, {
+          maxConversations: 15,
+          messagesPerConversation: 10,
+        }),
+      );
+    } catch (error) {
+      warn("catch-up", error);
+      results.push({ connection_id: String(row._id), error: error.message });
+    }
+  }
+  return { ran: results.length, results };
 }
 
 module.exports = {
   httpError,
   cleanReturnTo,
   getStatus,
+  listIntegrations,
+  mapConnection,
+  resubscribe,
   buildConnectUrl,
   completeCallback,
   getPendingPages,
@@ -848,9 +1102,13 @@ module.exports = {
   disconnect,
   syncConnection,
   syncCompany,
+  catchUp,
   ingestWebhook,
   listConversations,
   listMessages,
   markRead,
   reply,
+  connectionMap,
+  attachStore,
+  scopedConnectionIds,
 };
