@@ -232,10 +232,15 @@ function formatTotal(value) {
   return Number.isFinite(n) ? n.toLocaleString("en-US", { maximumFractionDigits: 2 }) : String(value);
 }
 
+/** "muneeb RASHEED" -> "Muneeb Rasheed" (also after - and '). */
+function titleCaseName(value) {
+  return String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase().replace(/(^|[\s\-'])(\p{L})/gu, (m, sep, ch) => sep + ch.toUpperCase());
+}
+
 /** Placeholder values for one recipient (or for sample fields in snake_case). */
 function placeholderValues(recipient = {}, companyName = "") {
   return {
-    customer_name: recipient.customerName ?? recipient.customer_name ?? "",
+    customer_name: titleCaseName(recipient.customerName ?? recipient.customer_name ?? ""),
     customer_email: recipient.email ?? recipient.customer_email ?? "",
     order_no: recipient.orderNo ?? recipient.order_no ?? "",
     order_status: recipient.orderStatus ?? recipient.order_status ?? "",
@@ -248,7 +253,7 @@ function placeholderValues(recipient = {}, companyName = "") {
     checkout_url: recipient.checkoutUrl ?? recipient.checkout_url ?? "",
     cart_items: recipient.cartItems ?? recipient.cart_items ?? "",
     order_id: String(recipient.orderId ?? recipient.order_id ?? ""),
-    first_name: String(recipient.first_name ?? recipient.customerName ?? recipient.customer_name ?? "").trim().split(/\s+/)[0] || "",
+    first_name: titleCaseName(String(recipient.first_name ?? recipient.customerName ?? recipient.customer_name ?? "").trim().split(/\s+/)[0] || ""),
     customer_phone: recipient.customerPhone ?? recipient.customer_phone ?? "",
     order_date: recipient.order_date ?? formatDate(recipient.orderDate),
     subtotal: formatTotal(recipient.subtotal || ""),
