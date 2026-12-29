@@ -3255,6 +3255,10 @@ function buildOrderTagsFilter(query = {}) {
       ],
     };
   }
+  if (tags.includes("ready_to_dispatch")) {
+    // Fixed rule: only tagged orders whose POS status is pending.
+    return { tags: { $in: tags }, order_status: /^pending$/i };
+  }
   if (tags.includes("not_answering")) {
     // Fixed rule: only tagged orders whose POS and web status are both pending.
     return {
