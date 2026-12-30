@@ -35,7 +35,13 @@ const {
   SocialMessage,
   SocialCommentThread,
   SocialComment,
+  SocialBotSettings,
+  SocialBotPrompt,
+  SocialBotSession,
+  SocialBotLog,
 } = require("../src/socialInbox/models");
+const Integration = require("../models/integration");
+const bot = require("../src/socialInbox/bot");
 
 const SECRET = process.env.META_APP_SECRET;
 const COMPANY_A = new mongoose.Types.ObjectId("64b00000000000000000000a");
@@ -179,6 +185,11 @@ test.before(async () => {
       SocialMessage.syncIndexes(),
       SocialCommentThread.syncIndexes(),
       SocialComment.syncIndexes(),
+      SocialBotSettings.syncIndexes(),
+      SocialBotPrompt.syncIndexes(),
+      SocialBotSession.syncIndexes(),
+      SocialBotLog.syncIndexes(),
+      SocialConnection.syncIndexes(),
     ]);
     dbReady = true;
   } catch {
@@ -188,6 +199,7 @@ test.before(async () => {
 
 test.after(async () => {
   graph.setFetch(null);
+  bot.setGenerate(null);
   if (dbReady) {
     await mongoose.connection.db.dropDatabase();
     await mongoose.disconnect();
@@ -203,6 +215,11 @@ function dbTest(name, fn) {
       SocialMessage.deleteMany({}),
       SocialCommentThread.deleteMany({}),
       SocialComment.deleteMany({}),
+      SocialBotSettings.deleteMany({}),
+      SocialBotPrompt.deleteMany({}),
+      SocialBotSession.deleteMany({}),
+      SocialBotLog.deleteMany({}),
+      Integration.deleteMany({ company_id: { $in: [COMPANY_A, COMPANY_B] } }),
     ]);
     return fn(t);
   });
@@ -438,6 +455,154 @@ test("POST /webhook rejects a bad signature", async () => {
     });
     assert.equal(response.status, 401);
   });
+});
+
+async function seedStore(companyId, name = "Nightsuit.pk") {
+  return Integration.create({
+    store_type: "shopify",
+    name,
+    url: "https://nightsuit.pk",
+    key: "k",
+    secret: "s",
+    description: name,
+    company_id: companyId,
+    status: "active",
+  });
+}
+
+dbTest("webhook ingest stores a customer reply without running Sync", async () => {
+  await seedConnection(COMPANY_A);
+  fakeFetch((url) => {
+    if (String(url).includes("/messages")) return { recipient_id: PSID, message_id: "mid.out.live" };
+    return { first_name: "Ali", last_name: "Khan" };
+  });
+  await service.ingestWebhook(inboundBody("mid.live.1", "first"));
+  const conversation = await SocialConversation.findOne();
+  await service.reply(COMPANY_A, conversation._id, { text: "Thanks" });
+  await service.ingestWebhook(inboundBody("mid.live.2", "customer replied again"));
+  const inbound = await SocialMessage.find({ direction: "inbound" }).sort({ sent_at: 1 });
+  assert.equal(inbound.length, 2);
+  assert.equal(inbound[1].text, "customer replied again");
+  const connection = await SocialConnection.findOne();
+  assert.ok(connection.last_webhook_at);
+  const listed = await service.listConversations(COMPANY_A, {});
+  assert.equal(listed.data[0].last_message, "customer replied again");
+});
+
+dbTest("one Page links to one store and a store cannot be shared", async () => {
+  const connection = await seedConnection(COMPANY_A);
+  const store = await seedStore(COMPANY_A);
+  const other = await seedStore(COMPANY_A, "Other.pk");
+  const mapped = await service.mapConnection(COMPANY_A, connection._id, store._id);
+  assert.equal(mapped.integration_id, String(store._id));
+  assert.equal(mapped.integration_name, "Nightsuit.pk");
+  assert.equal(mapped.mapping_required, false);
+
+  const second = await SocialConnection.create({
+    company_id: COMPANY_A,
+    page_id: "333",
+    page_name: "Other Page",
+    page_access_token: encryptToken("PAGE-TOKEN-B"),
+    status: "connected",
+  });
+  await assert.rejects(
+    service.mapConnection(COMPANY_A, second._id, store._id),
+    (error) => error.status === 409 && error.code === "integration_already_linked",
+  );
+  await service.mapConnection(COMPANY_A, second._id, other._id);
+  await assert.rejects(service.mapConnection(COMPANY_B, connection._id, store._id), (error) => error.status === 404);
+
+  fakeFetch(() => ({ first_name: "Ali", last_name: "Khan" }));
+  await service.ingestWebhook(inboundBody("mid.store.1"));
+  const listed = await service.listConversations(COMPANY_A, { integration_id: String(store._id) });
+  assert.equal(listed.data.length, 1);
+  assert.equal(listed.data[0].integration_name, "Nightsuit.pk");
+});
+
+dbTest("bot preview and auto-reply stay on the linked store; staff reply pauses the bot", async () => {
+  const connection = await seedConnection(COMPANY_A);
+  const store = await seedStore(COMPANY_A);
+  await service.mapConnection(COMPANY_A, connection._id, store._id);
+  await bot.saveSettings(COMPANY_A, connection._id, { enabled: true, mode: "auto", pause_on_staff_reply: true });
+  bot.setGenerate(async ({ orders }) => (orders.length ? `Order ${orders[0].order_no} is ${orders[0].status}` : "How can I help?"));
+
+  const preview = await bot.preview(COMPANY_A, connection._id, "Hi");
+  assert.equal(preview.draft, "How can I help?");
+
+  fakeFetch((url) => {
+    if (String(url).includes("/messages")) return { recipient_id: PSID, message_id: `mid.bot.${Date.now()}` };
+    return { first_name: "Ali", last_name: "Khan" };
+  });
+  await service.ingestWebhook(inboundBody("mid.bot.1", "hello"));
+  let outbound = [];
+  for (let i = 0; i < 20 && !outbound.length; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    outbound = await SocialMessage.find({ direction: "outbound", sent_by_bot: true });
+  }
+  assert.equal(outbound.length, 1);
+  assert.equal(outbound[0].text, "How can I help?");
+
+  const conversation = await SocialConversation.findOne();
+  await service.reply(COMPANY_A, conversation._id, { text: "Staff here" });
+  const session = await bot.getSession(COMPANY_A, conversation._id);
+  assert.equal(session.status, "bot");
+  assert.ok(session.last_staff_at);
+
+  await service.ingestWebhook(inboundBody("mid.bot.2", "still there?"));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(await SocialMessage.countDocuments({ sent_by_bot: true }), 1);
+});
+
+dbTest("sync of a new inbound message lets the bot reply when webhooks missed it", async () => {
+  const connection = await seedConnection(COMPANY_A);
+  const store = await seedStore(COMPANY_A);
+  await service.mapConnection(COMPANY_A, connection._id, store._id);
+  await bot.saveSettings(COMPANY_A, connection._id, { enabled: true, mode: "auto", pause_on_staff_reply: false });
+  bot.setGenerate(async () => "Assalam o alaikum, Night Suit here.");
+  fakeFetch((url) => {
+    if (String(url).includes("/messages")) return { recipient_id: PSID, message_id: "mid.bot.sync" };
+    if (String(url).includes(`/${PAGE_ID}/conversations`) && String(url).includes("platform=messenger")) {
+      return { data: [{
+        id: "t_sync",
+        participants: { data: [{ id: PSID, name: "Ali Khan" }, { id: PAGE_ID, name: "Shop" }] },
+        messages: { data: [{ id: "mid.sync.1", created_time: new Date().toISOString(), from: { id: PSID }, to: { data: [{ id: PAGE_ID }] }, message: "price?" }] },
+      }] };
+    }
+    return { data: [] };
+  });
+  await service.syncCompany(COMPANY_A);
+  const outbound = await SocialMessage.find({ sent_by_bot: true });
+  assert.equal(outbound.length, 1);
+  assert.equal(outbound[0].text, "Assalam o alaikum, Night Suit here.");
+});
+
+dbTest("live catch-up imports a missed customer message and lets the bot reply", async () => {
+  const connection = await seedConnection(COMPANY_A);
+  const store = await seedStore(COMPANY_A);
+  await service.mapConnection(COMPANY_A, connection._id, store._id);
+  await bot.saveSettings(COMPANY_A, connection._id, { enabled: true, mode: "auto", pause_on_staff_reply: false });
+  bot.setGenerate(async () => "Night Suit can help with that.");
+  fakeFetch((url) => {
+    if (String(url).includes("/messages")) return { recipient_id: PSID, message_id: "mid.bot.livepoll" };
+    if (String(url).includes(`/${PAGE_ID}/conversations`) && String(url).includes("platform=messenger")) {
+      return { data: [{
+        id: "t_live",
+        participants: { data: [{ id: PSID, name: "Ali Khan" }, { id: PAGE_ID, name: "Shop" }] },
+        messages: { data: [{ id: "mid.livepoll.1", created_time: new Date().toISOString(), from: { id: PSID }, to: { data: [{ id: PAGE_ID }] }, message: "Koi acha suit btao" }] },
+      }] };
+    }
+    return { data: [] };
+  });
+  const first = await service.liveCatchUp({ companyId: COMPANY_A });
+  assert.equal(first.ran, 1);
+  const inbound = await SocialMessage.findOne({ meta_message_id: "mid.livepoll.1" });
+  assert.equal(inbound.text, "Koi acha suit btao");
+  const outbound = await SocialMessage.find({ sent_by_bot: true });
+  assert.equal(outbound.length, 1);
+
+  await SocialConnection.updateOne({ _id: connection._id }, { $set: { last_webhook_at: new Date() } });
+  const skipped = await service.liveCatchUp({ companyId: COMPANY_A });
+  assert.equal(skipped.ran, 0);
 });
 
 test("connect URL carries a safe POS return address in the signed state", async () => {

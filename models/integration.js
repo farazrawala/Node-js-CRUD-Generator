@@ -193,6 +193,12 @@ const modelSchema = new mongoose.Schema(
       enum: ["active", "inactive"],
       default: "active",
     },
+    /** Last abandoned-checkout pull for this store. Used by the public cron so 20+ companies × stores are synced in small batches. */
+    last_abandoned_checkout_sync_at: {
+      type: Date,
+      default: null,
+      field_name: "Last Abandoned Checkout Sync",
+    },
     deletedAt: {
       type: Date,
       default: null,

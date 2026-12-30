@@ -31,6 +31,11 @@ const ORDER_FIELDS = {
   tracking_number: 1,
   tracking_id: 1,
   integration_id: 1,
+  phone: 1,
+  shipment: 1,
+  discount: 1,
+  lines_subtotal: 1,
+  createdAt: 1,
 };
 
 const CHECKOUT_FIELDS = {
@@ -42,6 +47,11 @@ const CHECKOUT_FIELDS = {
   integration_id: 1,
   status: 1,
   abandoned_at: 1,
+  abandoned_checkout_url: 1,
+  line_items: 1,
+  phone: 1,
+  currency: 1,
+  subtotal: 1,
 };
 
 /** Collection a rule reads: abandoned_checkout for checkout sources, else order. */
@@ -59,6 +69,10 @@ function checkoutAsOrder(row) {
     _id: row._id,
     name: row.customer_name || "",
     email: row.email || "",
+    phone: row.phone || "",
+    currency: row.currency || "",
+    subtotal: Number(row.subtotal) || 0,
+    createdAt: row.abandoned_at || null,
     order_no: "",
     order_status: "",
     city: row.city || "",
@@ -67,6 +81,8 @@ function checkoutAsOrder(row) {
     tags: [],
     integration_id: row.integration_id,
     abandoned_at: row.abandoned_at || null,
+    abandoned_checkout_url: row.abandoned_checkout_url || "",
+    line_items: Array.isArray(row.line_items) ? row.line_items : [],
   };
 }
 
@@ -78,6 +94,23 @@ async function companyStores(companyId) {
   return Integration.find({ company_id: companyId, deletedAt: null }, { name: 1, store_type: 1 })
     .sort({ name: 1 })
     .lean();
+}
+
+/** Logo + name for the email layout: the single store's image, else the company logo. */
+async function emailBrandingOf(companyId, rule = {}, req = null) {
+  const Company = mongoose.models.company || require("../models/company");
+  const { absoluteAssetUrl } = require("./emailMarketingLayout");
+  const storeId = ["store", "abandoned_checkout_store"].includes(rule.source?.type) ? rule.source.id : null;
+  const [company, store] = await Promise.all([
+    Company.findById(companyId, { company_name: 1, company_logo: 1 }).lean(),
+    storeId ? Integration.findOne({ _id: storeId, company_id: companyId }, { name: 1, image: 1 }).lean() : null,
+  ]);
+  const companyName = String(company?.company_name || "").trim();
+  return {
+    logoUrl: absoluteAssetUrl(store?.image, req) || absoluteAssetUrl(company?.company_logo, req),
+    storeName: String(store?.name || "").trim() || companyName,
+    companyName,
+  };
 }
 
 async function companyNameOf(companyId) {
@@ -244,6 +277,7 @@ async function* walkAudience(companyId, rule, { companyName = "" } = {}) {
 }
 
 module.exports = {
+  emailBrandingOf,
   assertRuleStores,
   checkoutAsOrder,
   companyNameOf,

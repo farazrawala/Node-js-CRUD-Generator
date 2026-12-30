@@ -298,7 +298,7 @@ describe("email-marketing API", () => {
     ]);
     assert.equal(d.preview.length, 20);
     assert.deepEqual(Object.keys(d.preview[0]).sort(), [
-      "address", "city", "customerName", "email", "orderId", "orderNo", "orderStatus", "orderTotal", "storeName", "tags", "trackingId",
+      "address", "city", "currency", "customerName", "customerPhone", "deliveryCharges", "discount", "email", "orderDate", "orderId", "orderNo", "orderStatus", "orderTotal", "storeName", "subtotal", "tags", "trackingId",
     ]);
     assert.equal(d.preview[0].storeName, "Store A");
     assert.equal(d.preview[0].email, "c0@example.com");
@@ -440,7 +440,14 @@ describe("email-marketing API", () => {
     const logs = await call(campaigns.logs, { params: { id: c._id }, query: { limit: 10 } });
     assert.equal(logs.body.data.total, 59);
     assert.equal(logs.body.data.logs.length, 10);
-    assert.deepEqual(Object.keys(logs.body.data.logs[0]).sort(), ["email", "error", "order_id", "sent_at", "status"]);
+    assert.deepEqual(Object.keys(logs.body.data.logs[0]).sort(), ["_id", "email", "error", "order_id", "sent_at", "status"]);
+
+    const sentRow = logs.body.data.logs.find((l) => l.status === "sent");
+    const copy = await call(ctrl.sentCopy, { params: { logId: sentRow._id } });
+    assert.equal(copy.statusCode, 200);
+    assert.equal(copy.body.data.to, sentRow.email);
+    assert.equal(copy.body.data.html, sentMail.find((m) => m.to === sentRow.email).html, "copy is the email as sent");
+    assert.equal((await call(ctrl.sentCopy, { params: { logId: String(new mongoose.Types.ObjectId()) } })).statusCode, 404);
 
     assert.equal((await call(campaigns.update, { params: { id: c._id }, body: { name: "y" } })).statusCode, 400, "done is not editable");
   });

@@ -15,10 +15,11 @@ const nodemailer = require("nodemailer");
 const EmailCampaign = require("../models/email_campaign");
 const EmailCampaignLog = require("../models/email_campaign_log");
 const EmailSmtp = require("../models/email_smtp");
+const EmailSentCopy = require("../models/email_sent_copy");
 const { decryptSecret } = require("./emailMarketingCrypto");
 const AbandonedCheckout = require("../models/abandoned_checkout");
 const { isCheckoutSource, placeholderValues, renderEmail } = require("./emailMarketingRules");
-const { companyNameOf, scanRecipients, walkAudience } = require("./emailMarketingAudience");
+const { companyNameOf, emailBrandingOf, scanRecipients, walkAudience } = require("./emailMarketingAudience");
 
 const STALE_MS = 2 * 60 * 1000;
 const FATAL_CODES = new Set(["EAUTH", "ECONNECTION", "ETIMEDOUT", "ESOCKET", "EDNS", "ECONNREFUSED"]);
@@ -91,6 +92,26 @@ async function testSmtp(smtp, to) {
   }
 }
 
+/** Sends one rendered email ({ subject, html, text }) as a test. Returns { ok, error }. */
+async function sendTestEmail(smtp, to, message) {
+  const transport = transportFor(smtp);
+  try {
+    await transport.sendMail({
+      from: fromHeader(smtp),
+      to,
+      replyTo: smtp.reply_to || undefined,
+      subject: `[Test] ${message.subject}`,
+      html: message.html,
+      text: message.text,
+    });
+    return { ok: true, error: "" };
+  } catch (err) {
+    return { ok: false, error: shortError(err) };
+  } finally {
+    if (typeof transport.close === "function") transport.close();
+  }
+}
+
 async function finish(campaignId, set) {
   await EmailCampaign.updateOne({ _id: campaignId, status: "sending" }, { $set: { ...set, heartbeat_at: null } });
 }
@@ -115,6 +136,20 @@ async function runCampaign(campaignId) {
 
     const rule = campaign.rule || {};
     const companyName = await companyNameOf(companyId);
+    const branding = await emailBrandingOf(companyId, rule).catch(() => ({ logoUrl: "", storeName: companyName }));
+    // Each email carries the logo of the store the order/checkout came from.
+    const brandingCache = new Map();
+    const brandingFor = async (order) => {
+      const id = String(order?.integration_id || "");
+      if (!id) return branding;
+      if (!brandingCache.has(id)) {
+        brandingCache.set(
+          id,
+          await emailBrandingOf(companyId, { source: { type: "store", id } }).catch(() => branding),
+        );
+      }
+      return brandingCache.get(id);
+    };
     const scan = await scanRecipients(companyId, rule);
     const done = await EmailCampaignLog.find({ campaign_id: campaign._id, company_id: companyId }, { email: 1, order_id: 1, status: 1 }).lean();
     const loggedEmails = new Set(done.filter((l) => l.email).map((l) => l.email));
@@ -172,7 +207,7 @@ async function runCampaign(campaignId) {
         }
       }
 
-      const message = renderEmail(campaign, placeholderValues(recipient, companyName));
+      const message = renderEmail(campaign, placeholderValues(recipient, companyName), { branding: await brandingFor(order) });
       try {
         const info = await transport.sendMail({
           from,
@@ -182,7 +217,7 @@ async function runCampaign(campaignId) {
           html: message.html,
           text: message.text,
         });
-        await EmailCampaignLog.create({
+        const sentLog = await EmailCampaignLog.create({
           company_id: companyId,
           campaign_id: campaign._id,
           order_id: order._id,
@@ -191,6 +226,17 @@ async function runCampaign(campaignId) {
           message_id: String(info?.messageId || ""),
           sent_at: new Date(),
           created_by: campaign.updated_by,
+        });
+        await EmailSentCopy.saveCopy({
+          company_id: companyId,
+          kind: "campaign",
+          log_id: sentLog._id,
+          campaign_id: campaign._id,
+          to: recipient.email,
+          from: smtp.from_email,
+          subject: message.subject,
+          html: message.html,
+          text: message.text,
         });
         loggedEmails.add(recipient.email);
         await EmailCampaign.updateOne({ _id: campaign._id }, { $inc: { "stats.sent": 1 }, $set: { heartbeat_at: new Date() } });
@@ -272,12 +318,16 @@ function startScheduler(everyMs = 30000) {
 }
 
 module.exports = {
+  fromHeader,
+  shortError,
+  transportFor,
   isRunning: (id) => running.has(String(id)),
   runCampaign,
   setDelayRange,
   setTransportFactory,
   startCampaign,
   startScheduler,
+  sendTestEmail,
   testSmtp,
   tick,
 };

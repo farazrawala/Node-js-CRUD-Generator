@@ -165,6 +165,9 @@ async function checkHeaderAuthentication(req, res, next) {
     "/order/public-stale-tracking-orders", // public stale courier sync list (no auth)
     "/api/order/public-stale-tracking-orders",
     "/pos_admin/api/order/public-stale-tracking-orders",
+    "/abandoned-checkouts/public-sync", // public abandoned-checkout cron (no auth)
+    "/api/abandoned-checkouts/public-sync",
+    "/pos_admin/api/abandoned-checkouts/public-sync",
     "/order/sync-critical-tag",
     "/api/order/sync-critical-tag",
     "/pos_admin/api/order/sync-critical-tag",
@@ -263,6 +266,8 @@ async function checkHeaderAuthentication(req, res, next) {
     "/api/social-inbox/webhook",
     "/social-inbox/callback",
     "/api/social-inbox/callback",
+    "/social-inbox/public-catchup",
+    "/api/social-inbox/public-catchup",
     // SMS worker routes (public, company_id query — same pattern as whatsapp_message)
     "/sms_message/on-hold",
     "/api/sms_message/on-hold",

@@ -162,6 +162,16 @@ function presentConnection(row) {
     last_error: row.last_error || "",
     comments_enabled: Number(row.features_version || 0) >= CONNECTION_FEATURES_VERSION,
     needs_reconnect: Number(row.features_version || 0) < CONNECTION_FEATURES_VERSION,
+    integration_id: row.integration_id ? String(row.integration_id) : "",
+    integration_name: row.integration_name || "",
+    store_type: row.store_type || "",
+    store_url: row.store_url || "",
+    mapping_required: !row.integration_id,
+    webhook_subscribed: Boolean(row.webhook_subscribed),
+    webhook_subscribed_at: row.webhook_subscribed_at || null,
+    last_webhook_at: row.last_webhook_at || null,
+    last_webhook_error: row.last_webhook_error || "",
+    live: Boolean(row.webhook_subscribed) && !row.last_webhook_error,
   };
 }
 
@@ -177,6 +187,11 @@ function presentConversation(row, now = Date.now()) {
     last_message_at: row.last_message_at || null,
     last_direction: row.last_direction || "",
     unread_count: row.unread_count || 0,
+    bot_draft: row.bot_draft || "",
+    bot_session_status: row.bot_session_status || "bot",
+    page_name: row.page_name || "",
+    integration_id: row.integration_id ? String(row.integration_id) : "",
+    integration_name: row.integration_name || "",
     ...replyWindow(row.last_inbound_at, now),
   };
 }
@@ -198,6 +213,7 @@ function presentMessage(row) {
     sent_at: row.sent_at,
     status: row.status,
     error_message: row.error_message || "",
+    sent_by_bot: Boolean(row.sent_by_bot),
   };
 }
 
@@ -311,6 +327,9 @@ function presentCommentThread(row) {
     last_at: row.last_at || null,
     last_direction: row.last_direction || "",
     unread_count: row.unread_count || 0,
+    page_name: row.page_name || "",
+    integration_id: row.integration_id ? String(row.integration_id) : "",
+    integration_name: row.integration_name || "",
     // Comment replies are public and have no 24-hour window.
     can_reply: true,
   };

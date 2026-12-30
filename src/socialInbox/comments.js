@@ -288,7 +288,8 @@ async function connectedIds(companyId) {
 async function listCommentThreads(companyId, query = {}) {
   const page = Math.max(1, parseInt(query.page, 10) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(query.limit, 10) || 30));
-  const base = { company_id: companyId, connection_id: { $in: await connectedIds(companyId) } };
+  const { ids, connections } = await service().scopedConnectionIds(companyId, query);
+  const base = { company_id: companyId, connection_id: { $in: ids } };
   const filter = { ...base };
   if (query.platform === "messenger" || query.platform === "instagram") {
     filter.platform = query.platform;
@@ -312,7 +313,7 @@ async function listCommentThreads(companyId, query = {}) {
   ]);
   const unreadBy = Object.fromEntries(unread.map((row) => [row._id, row.unread]));
   return {
-    data: rows.map(presentCommentThread),
+    data: rows.map((row) => presentCommentThread(service().attachStore(row, connections))),
     pagination: { page, limit, total, total_pages: Math.ceil(total / limit) },
     unread: {
       all: (unreadBy.messenger || 0) + (unreadBy.instagram || 0),
@@ -335,7 +336,11 @@ async function getCommentThread(companyId, threadId) {
     .sort({ sent_at: 1, _id: 1 })
     .limit(500)
     .lean();
-  return { thread: presentCommentThread(thread.toObject()), data: rows.map(presentComment) };
+  const connections = await service().connectionMap(companyId);
+  return {
+    thread: presentCommentThread(service().attachStore(thread.toObject(), connections)),
+    data: rows.map(presentComment),
+  };
 }
 
 async function markCommentRead(companyId, threadId) {

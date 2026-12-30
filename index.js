@@ -705,5 +705,12 @@ const server = app.listen(port, () => {
 
   const { startCourierModule } = require("./src");
   startCourierModule();
+
+  try {
+    const { startSocialInboxLiveJob } = require("./src/jobs/socialInboxLive.job");
+    startSocialInboxLiveJob();
+  } catch (err) {
+    console.error("❌ Social inbox live poll failed to start:", err?.message || err);
+  }
 });
 

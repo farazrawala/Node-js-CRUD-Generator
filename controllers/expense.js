@@ -492,11 +492,11 @@ async function findExpenseByAccount(req, res) {
       {
         $lookup: {
           from: "accounts",
-          localField: "_id",
-          foreignField: "_id",
+          let: { accountId: "$_id" },
           pipeline: [
             {
               $match: {
+                $expr: { $eq: ["$_id", "$$accountId"] },
                 company_id: cid,
                 deletedAt: null,
               },

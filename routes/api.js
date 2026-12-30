@@ -899,6 +899,8 @@ router.get("/email-marketing/templates/:id", emailMarketingCtrl.getTemplate);
 router.patch("/email-marketing/templates/:id", emailMarketingCtrl.updateTemplate);
 router.delete("/email-marketing/templates/:id", emailMarketingCtrl.deleteTemplate);
 router.post("/email-marketing/templates/:id/preview", emailMarketingCtrl.previewTemplate);
+router.post("/email-marketing/templates/:id/test", emailMarketingCtrl.testTemplate);
+router.get("/email-marketing/sent-copy/:logId", emailMarketingCtrl.sentCopy);
 router.get("/email-marketing/sources", emailMarketingCtrl.sources);
 router.get("/email-marketing/tags", emailMarketingCtrl.tags);
 router.post("/email-marketing/preview", emailMarketingCtrl.preview);
@@ -913,17 +915,30 @@ router.post("/email-marketing/campaigns/:id/send", emailCampaignsCtrl.send);
 router.post("/email-marketing/campaigns/:id/pause", emailCampaignsCtrl.pause);
 router.post("/email-marketing/campaigns/:id/cancel", emailCampaignsCtrl.cancel);
 router.get("/email-marketing/campaigns/:id/logs", emailCampaignsCtrl.logs);
+const emailTriggersCtrl = require("../controllers/email_marketing_triggers");
+router.get("/email-marketing/triggers/events", emailTriggersCtrl.events);
+router.get("/email-marketing/triggers", emailTriggersCtrl.list);
+router.post("/email-marketing/triggers", emailTriggersCtrl.create);
+router.get("/email-marketing/triggers/:id", emailTriggersCtrl.get);
+router.patch("/email-marketing/triggers/:id", emailTriggersCtrl.update);
+router.delete("/email-marketing/triggers/:id", emailTriggersCtrl.remove);
+router.post("/email-marketing/triggers/:id/enable", emailTriggersCtrl.enable);
+router.post("/email-marketing/triggers/:id/disable", emailTriggersCtrl.disable);
+router.post("/email-marketing/triggers/:id/test", emailTriggersCtrl.test);
+router.get("/email-marketing/triggers/:id/logs", emailTriggersCtrl.logs);
 
 // Abandoned checkouts (Shopify). Separate from `order`; company from the token.
 const abandonedCheckoutCtrl = require("../controllers/abandoned_checkout");
 router.get("/abandoned-checkouts", abandonedCheckoutCtrl.list);
 router.get("/abandoned-checkouts/sources", abandonedCheckoutCtrl.sources);
 router.post("/abandoned-checkouts/sync", abandonedCheckoutCtrl.syncStores);
+router.get("/abandoned-checkouts/public-sync", abandonedCheckoutCtrl.publicSync);
 router.get("/abandoned-checkouts/:id", abandonedCheckoutCtrl.detail);
 router.post("/abandoned-checkouts/:id/refresh", abandonedCheckoutCtrl.refresh);
 require("../utils/abandonedCheckoutSync").startExpiryScheduler();
 // Starts due scheduled campaigns and resumes senders stopped by a restart.
 require("../utils/emailMarketingSender").startScheduler();
+require("../utils/emailTriggerEngine").startScheduler();
 
 // WhatsApp Automation (flow builder, logs, settings) — company from the Bearer token
 router.get("/wa-automation/flows", waAutomationCtrl.listFlows);

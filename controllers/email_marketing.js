@@ -21,7 +21,7 @@ const {
   presentTemplate,
   toObjectId,
 } = require("../utils/emailMarketingFields");
-const { companyNameOf, previewRule, recipientsPage } = require("../utils/emailMarketingAudience");
+const { companyNameOf, emailBrandingOf, previewRule, recipientsPage } = require("../utils/emailMarketingAudience");
 const sender = require("../utils/emailMarketingSender");
 
 const PREVIEW_LIMIT_MAX = 50;
@@ -167,6 +167,7 @@ const SAMPLE = {
   order_total: 4248,
   store_name: "My Store",
   tracking_id: "LE123456789",
+  cart_items: "2 x Black Shirt - 2,400\n1 x Blue Jeans - 1,848",
 };
 
 const previewTemplate = handler("template preview", async (req, res, { companyId }) => {
@@ -177,7 +178,45 @@ const previewTemplate = handler("template preview", async (req, res, { companyId
     if (req.body?.[key] !== undefined && req.body[key] !== null) sample[key] = String(req.body[key]).slice(0, 500);
   }
   const companyName = String(req.user?.company_id?.company_name || "").trim() || (await companyNameOf(companyId));
-  return res.json({ success: true, data: renderEmail(doc, placeholderValues(sample, companyName)) });
+  const values = placeholderValues(sample, companyName);
+  const branding = await emailBrandingOf(companyId, {}, req).catch(() => ({ logoUrl: "", storeName: companyName }));
+  const layout = renderEmail(doc, values, { branding });
+  return res.json({ success: true, data: { ...renderEmail(doc, values), layout_html: layout.html, companyLogo: branding.logoUrl } });
+});
+
+/** POST /templates/:id/test { smtp_id?, to } — sends the template with sample values and the branded layout. */
+const testTemplate = handler("template test", async (req, res, { companyId }) => {
+  const doc = await findOwned(EmailTemplate, companyId, req.params?.id);
+  if (!doc) return fail(res, 404, "Template not found");
+  const smtpId = String(req.body?.smtp_id || "").trim();
+  const smtp = smtpId
+    ? await findOwned(EmailSmtp, companyId, smtpId, "+password")
+    : await EmailSmtp.findOne({ ...scope(companyId), status: { $ne: "inactive" } })
+        .sort({ is_default: -1, updatedAt: -1 })
+        .select("+password")
+        .lean();
+  if (!smtp) return fail(res, smtpId ? 404 : 400, smtpId ? "SMTP connection not found" : "Add an SMTP connection first");
+  const to = normalizeEmail(String(req.body?.to || "").trim());
+  if (!to) return fail(res, 400, "to must be a valid email address");
+  const companyName = String(req.user?.company_id?.company_name || "").trim() || (await companyNameOf(companyId));
+  const branding = await emailBrandingOf(companyId, {}, req).catch(() => ({ logoUrl: "", storeName: companyName }));
+  const message = renderEmail(doc, placeholderValues({ ...SAMPLE, customer_email: to }, companyName), { branding });
+  const result = await sender.sendTestEmail(smtp, to, message);
+  if (!result.ok) return fail(res, 502, `Test email failed: ${result.error}`);
+  return res.json({ success: true, data: { to, smtp_id: String(smtp._id), subject: message.subject } });
+});
+
+/** GET /sent-copy/:logId — the email as sent for a campaign or trigger log row (kept 90 days). */
+const sentCopy = handler("sent copy", async (req, res, { companyId }) => {
+  const EmailSentCopy = require("../models/email_sent_copy");
+  const logId = toObjectId(req.params?.logId);
+  if (!logId) return fail(res, 404, "Sent email not found");
+  const doc = await EmailSentCopy.findOne({ company_id: companyId, log_id: logId }).lean();
+  if (!doc) return fail(res, 404, `No copy of this email. Copies are kept for ${EmailSentCopy.RETENTION_DAYS} days after sending.`);
+  return res.json({
+    success: true,
+    data: { to: doc.to, from: doc.from, subject: doc.subject, html: doc.html, text: doc.text, sent_at: doc.createdAt, kind: doc.kind },
+  });
 });
 
 // ---- campaign builder helpers ---------------------------------------------
@@ -204,14 +243,42 @@ async function sources(req, res) {
   const json = res.json.bind(res);
   res.json = (body) => {
     if (!body?.success || !body.data) return json(body);
-    return abandonedCheckoutSources(companyIdOfReq(req))
-      .then((extra) => json({ ...body, data: { ...body.data, abandonedCheckouts: extra } }))
+    const companyId = companyIdOfReq(req);
+    return Promise.all([abandonedCheckoutSources(companyId), sourceLogos(companyId, req)])
+      .then(([extra, logos]) =>
+        json({
+          ...body,
+          data: {
+            ...body.data,
+            stores: (body.data.stores || []).map((s) => ({ ...s, logo: logos.stores.get(String(s.id)) || "" })),
+            companyLogo: logos.companyLogo,
+            companyName: logos.companyName,
+            abandonedCheckouts: extra,
+          },
+        }),
+      )
       .catch((err) => {
         console.error("[email-marketing] checkout sources failed:", err?.message || err);
         return json(body);
       });
   };
   return whatsappRulesCtrl.sources(req, res);
+}
+
+/** Absolute logo URLs for the email layout preview: store images + company logo. */
+async function sourceLogos(companyId, req) {
+  const Integration = require("../models/integration");
+  const Company = require("../models/company");
+  const { absoluteAssetUrl } = require("../utils/emailMarketingLayout");
+  const [stores, company] = await Promise.all([
+    Integration.find({ company_id: companyId, deletedAt: null }, { image: 1 }).lean(),
+    Company.findById(companyId, { company_name: 1, company_logo: 1 }).lean(),
+  ]);
+  return {
+    stores: new Map(stores.map((s) => [String(s._id), absoluteAssetUrl(s.image, req)])),
+    companyLogo: absoluteAssetUrl(company?.company_logo, req),
+    companyName: String(company?.company_name || "").trim(),
+  };
 }
 
 function companyIdOfReq(req) {
@@ -253,6 +320,8 @@ module.exports = {
   updateTemplate,
   deleteTemplate,
   previewTemplate,
+  testTemplate,
+  sentCopy,
   // WhatsApp Rules' order sources plus abandoned-checkout counts.
   sources,
   tags: whatsappRulesCtrl.tags,

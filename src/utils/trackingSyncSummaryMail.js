@@ -158,6 +158,29 @@ function checkedOrderLines(checked) {
  * @param {number} [meta.durationMs]
  * @returns {{ subject: string, text: string }}
  */
+/**
+ * One line naming the server and process that sent the email, so a stray
+ * sender (old server, duplicate PM2 app, manual button) can be identified.
+ */
+function sourceLine(meta = {}) {
+  let build = {};
+  try {
+    build = require("../../utils/buildInfo").getDeployVersionPayload() || {};
+  } catch (_) {
+    build = {};
+  }
+  const trigger =
+    meta.trigger === "manual"
+      ? `manual sync${meta.triggeredBy ? ` by ${meta.triggeredBy}` : ""}`
+      : "scheduled job";
+  return (
+    `Sent from: ${require("os").hostname()}` +
+    ` · ${process.env.APP_ENV || process.env.NODE_ENV || "unknown env"}` +
+    ` · ${build.buildLabel || build.gitCommitShort || "unknown build"}` +
+    ` · pid ${process.pid} · ${trigger}`
+  );
+}
+
 function buildTrackingSyncSummaryEmail(summary = {}, meta = {}) {
   const when = formatTime(meta.startedAt || new Date());
 
@@ -169,6 +192,8 @@ function buildTrackingSyncSummaryEmail(summary = {}, meta = {}) {
         "",
         "The sync did not finish:",
         `  ${summary.error}`,
+        "",
+        sourceLine(meta),
       ].join("\n"),
     };
   }
@@ -216,6 +241,7 @@ function buildTrackingSyncSummaryEmail(summary = {}, meta = {}) {
     );
     lines.push(...failureLines(summary.failures));
   }
+  lines.push("", sourceLine(meta));
 
   return {
     subject: `Tracking update: ${count} order status${count === 1 ? "" : "es"} changed`,

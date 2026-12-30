@@ -75,9 +75,19 @@ Authenticated (Bearer token, company from the token):
 | GET | `/api/social-inbox/status` | Connections (no tokens) and config state |
 | GET | `/api/social-inbox/connect-url` | Facebook Login URL with signed state (15 min) |
 | GET | `/api/social-inbox/pending/:id` | Pages to choose from when the login shared several |
-| POST | `/api/social-inbox/connect-page` | `{ pending_id, page_id }` |
-| POST | `/api/social-inbox/disconnect` | `{ connection_id? }` (all Pages when omitted) |
-| POST | `/api/social-inbox/sync` | `{ connection_id? }` pulls up to 50 conversations × 25 messages per channel |
+| GET | `/api/social-inbox/integrations` | Stores this company can link. One store maps to one connected Page. |
+| POST | `/api/social-inbox/connect-page` | `{ pending_id, page_id, integration_id }` |
+| PATCH | `/api/social-inbox/connections/:id` | `{ integration_id }` links the Page to one store |
+| POST | `/api/social-inbox/connections/:id/resubscribe` | Retry Page webhook subscription |
+| POST | `/api/social-inbox/disconnect` | `{ connection_id? }` (all Pages when omitted). Frees the store link. |
+| POST | `/api/social-inbox/sync` | `{ connection_id? }` catch-up import. `{ live: true }` pulls only recent chats when webhooks are quiet. Live chat uses the webhook. |
+| GET/PUT | `/api/social-inbox/connections/:id/bot-settings` | Per-Page bot on/off, suggest/auto, hours, handoff |
+| GET/PUT | `/api/social-inbox/connections/:id/bot-prompt` | Per-store prompt, instructions, FAQ |
+| POST | `/api/social-inbox/connections/:id/bot-prompt/preview` | `{ sample_customer_message }` draft only |
+| GET | `/api/social-inbox/conversations/:id/bot-session` | bot / human / paused |
+| POST | `/api/social-inbox/conversations/:id/handoff` | Staff takes over |
+| POST | `/api/social-inbox/conversations/:id/resume-bot` | Bot may answer again |
+| GET | `/api/social-inbox/bot-logs` | `connection_id`, `conversation_id` |
 | GET | `/api/social-inbox/conversations?platform=messenger\|instagram&search=&page=&limit=` | Includes `unread` totals |
 | GET | `/api/social-inbox/conversations/:id/messages?page=&limit=` | Oldest first within the page |
 | POST | `/api/social-inbox/conversations/:id/reply` | JSON `{ text, attachment: { url } }` or multipart `text` + `file` (Messenger only) |
@@ -94,10 +104,14 @@ Public (allowlisted in `middlewares/auth.js`):
 | GET | `/api/social-inbox/webhook` | `hub.verify_token` = `META_VERIFY_TOKEN` |
 | POST | `/api/social-inbox/webhook` | `X-Hub-Signature-256` HMAC of the raw body with `META_APP_SECRET` |
 | GET | `/api/social-inbox/callback` | Signed, expiring `state` |
+| GET | `/api/social-inbox/public-catchup?token=META_VERIFY_TOKEN` | Cron catch-up for missed webhooks |
 
 ## Data
 
-- `social_connection` — one row per company + Page (unique). Encrypted `page_access_token` (`select: false`).
+- `social_connection` — one row per company + Page (unique). Encrypted `page_access_token` (`select: false`). `integration_id` links the Page to one store. Webhook health: `webhook_subscribed`, `last_webhook_at`.
+- Live messages arrive on `POST /webhook`. The inbox reads the database. **Sync now** only imports older history or fills gaps.
+- If `last_webhook_at` is empty or older than 2 minutes, the server also pulls recent conversations every 15 seconds and the open inbox asks for the same live catch-up. That keeps messages and auto-reply working while the Meta callback URL is being fixed.
+- One connected Page maps to one `integration`. Example: Nightsuit.pk Page → Nightsuit.pk store. Bot lookups use that store's orders.
 - `social_conversation` — unique per company + connection + platform + customer id (PSID / IGSID), and per company + platform + Meta conversation id.
 - `social_message` — unique per company + Meta message id, so webhook, echo and sync never duplicate.
 - `social_comment_thread` — one per top-level post comment, unique per company + platform + Meta comment id. `platform: messenger` means a Facebook Page post.
@@ -130,7 +144,8 @@ Permission errors return `code: comment_permission_missing` with a reconnect hin
 5. From another (tester) account, message the Page on Messenger or the Instagram account;
    the conversation appears in **Social inbox** within a few seconds.
 6. Reply from the POS; the message shows *sent*, then *delivered* / *read* as Meta reports it.
-7. **Sync now** in settings imports existing conversations.
+7. **Sync now** in settings imports existing conversations. After the Page is subscribed, a new customer reply appears without Sync.
+8. Link the Page to one store, then optionally enable the auto-reply bot for that Page.
 
 Tests: `node --test tests/socialInbox.test.js` (database tests use local MongoDB,
 `SOCIAL_INBOX_TEST_MONGO_URI` to override; they are skipped when it is unreachable).

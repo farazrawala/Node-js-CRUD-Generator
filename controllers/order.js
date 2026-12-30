@@ -3241,10 +3241,10 @@ function buildOrderTagsFilter(query = {}) {
   }
   const confirmationTags = ["confirmed_by_email", "confirmed_by_sms", "confirmed_by_whatsapp", "confirmed_by_call"];
   if (confirmationTags.every((t) => tags.includes(t))) {
-    // OMS Confirmed tile: confirmed orders not yet given a courier tracking number.
+    // OMS Confirmed tile: confirmed pending orders not yet given a courier tracking number.
     return {
       $and: [
-        { tags: { $in: tags } },
+        { tags: { $in: tags }, order_status: /^pending$/i },
         {
           $or: [
             { courier_tracking_number: { $exists: false } },
@@ -3254,6 +3254,10 @@ function buildOrderTagsFilter(query = {}) {
         },
       ],
     };
+  }
+  if (tags.includes("ready_to_dispatch")) {
+    // Fixed rule: only tagged orders whose POS status is pending.
+    return { tags: { $in: tags }, order_status: /^pending$/i };
   }
   if (tags.includes("not_answering")) {
     // Fixed rule: only tagged orders whose POS and web status are both pending.
@@ -6544,11 +6548,11 @@ async function findTopSellingProducts(req, res) {
         {
           $lookup: {
             from: "products",
-            localField: "_id",
-            foreignField: "_id",
+            let: { lkId: "$_id" },
             pipeline: [
               {
                 $match: {
+                  $expr: { $eq: ["$_id", "$$lkId"] },
                   company_id: cid,
                   status: "active",
                   deletedAt: null,
@@ -6910,11 +6914,11 @@ async function findSalesByCategory(req, res) {
       {
         $lookup: {
           from: "products",
-          localField: "product_id",
-          foreignField: "_id",
+          let: { lkId: "$product_id" },
           pipeline: [
             {
               $match: {
+                $expr: { $eq: ["$_id", "$$lkId"] },
                 company_id: cid,
                 status: "active",
                 deletedAt: null,
@@ -6943,11 +6947,11 @@ async function findSalesByCategory(req, res) {
       {
         $lookup: {
           from: "categories",
-          localField: "_id",
-          foreignField: "_id",
+          let: { lkId: "$_id" },
           pipeline: [
             {
               $match: {
+                $expr: { $eq: ["$_id", "$$lkId"] },
                 company_id: cid,
                 deletedAt: null,
               },
@@ -10879,8 +10883,8 @@ async function order_sync_critical_tag(req, res) {
  * GET /api/order/public-stale-tracking-orders
  * No auth. Orders whose last_tracking_sync is at least `hours` old (default 3).
  * Query: hours, company_id, include_never_synced, require_tracking_number,
- * limit (1–2000, default 100) — picks a random sample of that many matching orders,
- * process=1 (queue fetch_courier_status for each sampled order; emails queue summary)
+ * limit (1–2000, default 100) — random sample when listing; oldest stale first when process=1
+ * process=1 (queue fetch_courier_status for each picked order; emails queue summary)
  */
 const STALE_TRACKING_QUEUE_EMAIL_TO = "johndavid78663@gmail.com";
 
@@ -10923,6 +10927,8 @@ async function emailStaleTrackingQueueSummary({
       `Order nos already in queue (skipped): ${formatOrderNos(skippedOrderNos)}`,
       `Order nos failed to queue: ${formatOrderNos(failedOrderNos)}`,
       "",
+      "Left is counted before these jobs finish.",
+      "A failed courier lookup still updates last_tracking_sync, so the same orders wait until the hours threshold before they are queued again.",
       "This email is sent when process=1 is used on /order/public-stale-tracking-orders.",
     ];
     return await sendEmail({
@@ -11012,14 +11018,20 @@ async function getPublicStaleTrackingOrders(req, res) {
       last_courier_activity: 1,
     };
 
-    // Random `limit` orders from the full matching set (e.g. 100 stale → pick 5).
+    // Queue runs take the oldest stale orders first so the pool drains.
+    // Listing without process=1 still returns a random sample.
     const [total, rows] = await Promise.all([
       Order.countDocuments(filter),
-      Order.aggregate([
-        { $match: filter },
-        { $sample: { size: limit } },
-        { $project: selectFields },
-      ]),
+      queueProcesses
+        ? Order.find(filter, selectFields)
+            .sort({ last_tracking_sync: 1, _id: 1 })
+            .limit(limit)
+            .lean()
+        : Order.aggregate([
+            { $match: filter },
+            { $sample: { size: limit } },
+            { $project: selectFields },
+          ]),
     ]);
 
     let processResult = null;

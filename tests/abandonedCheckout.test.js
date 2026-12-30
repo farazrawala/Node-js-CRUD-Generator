@@ -302,6 +302,47 @@ describe("abandoned checkouts with MongoDB", () => {
     assert.equal(sources.body.data.abandonedCheckouts.stores.find((s) => s.id === String(storeB)).count, 4);
   });
 
+  it("public sync batches stores across companies and returns counts only", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const Integration = require("../models/integration");
+    const listed = await sync.listStoresDueForSync({ limit: 2, force: true });
+    assert.ok(listed.due >= 3, "company stores plus the other company's store");
+    assert.equal(listed.stores.length, 2);
+    assert.equal(new Set(listed.stores.map((s) => String(s._id))).size, 2);
+
+    const original = sync.syncStore;
+    const seen = [];
+    const mailed = [];
+    sync.syncStore = async ({ companyId, integrationId }) => {
+      seen.push({ companyId: String(companyId), integrationId: String(integrationId) });
+      await Integration.updateOne(
+        { _id: integrationId },
+        { $set: { last_abandoned_checkout_sync_at: new Date() } },
+      );
+      return { fetched: 2, upserted: 2, recovered: 0, skipped: 0 };
+    };
+    ctrl.setPublicSyncMailer(async (payload) => {
+      mailed.push(payload);
+      return { sent: true, to: payload.to };
+    });
+    try {
+      const res = await call(ctrl.publicSync, { query: { limit: "2", force: "1" }, as: null });
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.data.picked, 2);
+      assert.equal(res.body.data.stores.length, 2);
+      assert.equal(res.body.data.stores[0].email, undefined);
+      assert.ok(res.body.data.stores.every((s) => s.company_id && s.integration_id));
+      assert.equal(seen.length, 2);
+      assert.equal(mailed.length, 1);
+      assert.equal(mailed[0].to, "johndavid78663@gmail.com");
+      assert.match(mailed[0].subject, /2 stores synced/);
+      assert.match(mailed[0].text, /Stores synced this run: 2/);
+    } finally {
+      sync.syncStore = original;
+      ctrl.setPublicSyncMailer(null);
+    }
+  });
+
   it("campaign send re-checks status and skips a checkout recovered mid-send", async (t) => {
     if (!available) return t.skip("no local MongoDB");
     const smtp = await call(emailCtrl.createSmtp, {
