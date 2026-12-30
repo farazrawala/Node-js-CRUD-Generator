@@ -16,11 +16,15 @@ describe("courier consignee name", () => {
     );
   });
 
-  it("keeps a normal order name when it already fits", () => {
+  it("uses user.name even when the order name is a different short value", () => {
     assert.equal(
-      pickConsigneeName({ name: "Ali Khan" }, { name: "Ali Khan" }),
-      "Ali Khan",
+      pickConsigneeName({ name: "Old Order Name" }, { name: "Zafar" }),
+      "Zafar",
     );
+  });
+
+  it("falls back to the order name when the customer has no name", () => {
+    assert.equal(pickConsigneeName({ name: "Ali Khan" }, { name: "" }), "Ali Khan");
   });
 
   it("clips a long name to Leopard's 50 character limit when no short customer name exists", () => {
@@ -37,10 +41,10 @@ describe("courier consignee name", () => {
     const payload = courier.buildBookPacketPayload({
       _id: "ord1",
       order_no: "ORD-1336",
-      name: "Zafar",
+      name: "Zafar Office.Tehsil Katchery model town.A.khan purIqbal Ghallu advocate",
       city: "Khanpur",
       shippingAddress: {
-        name: "Zafar",
+        name: "Zafar Office.Tehsil Katchery model town.A.khan purIqbal Ghallu advocate",
         city: "Khanpur",
         address: "Model Town",
         phone: "03006743015",

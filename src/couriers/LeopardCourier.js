@@ -96,7 +96,7 @@ class LeopardCourier extends BaseCourier {
           "self",
       ),
       consignment_name_eng: String(
-        shipping.name || customer.name || order.name || "Customer",
+        customer.name || shipping.name || order.name || "Customer",
       )
         .trim()
         .slice(0, 50),

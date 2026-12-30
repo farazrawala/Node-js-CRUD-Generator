@@ -208,9 +208,9 @@ function courierRemarksText(order) {
 }
 
 /**
- * Courier consignee name. The orders list prefers the linked customer record
- * (`Zafar`) while `order.name` can still hold address text dumped into the
- * name field. Leopard rejects consignment_name_eng over 50 characters.
+ * Courier consignee name. Prefer the linked customer (`user.name`), same as
+ * the orders list. `order.name` is only a fallback when the customer has no name.
+ * Leopard rejects consignment_name_eng over 50 characters.
  * @param {object} order
  * @param {object|null} customer
  * @returns {string}
@@ -220,21 +220,7 @@ function pickConsigneeName(order = {}, customer = null) {
     customer?.name || customer?.fullName || customer?.full_name || "",
   ).trim();
   const orderName = String(order?.name || "").trim();
-
-  if (customerName && customerName.length <= 50) {
-    if (!orderName || orderName.length > 50) return customerName;
-    const orderLower = orderName.toLowerCase();
-    const customerLower = customerName.toLowerCase();
-    if (
-      orderLower !== customerLower &&
-      orderLower.startsWith(customerLower) &&
-      orderName.length > customerName.length + 5
-    ) {
-      return customerName;
-    }
-  }
-
-  const chosen = orderName || customerName || "";
+  const chosen = customerName || orderName || "";
   return chosen.length > 50 ? chosen.slice(0, 50).trim() : chosen;
 }
 
