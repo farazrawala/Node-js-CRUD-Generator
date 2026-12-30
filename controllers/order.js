@@ -3446,11 +3446,21 @@ async function getOrdersWithItems(
   const sort = buildOrderListSortFromQuery(req.query || {}, defaultSort);
 
   // POS orders often store only `customer_id`, so also match the linked customer's name/phone/email.
-  const searchExtraOrClauses = await findUserRefSearchClauses(
-    req.query?.search,
-    req.user?.company_id,
-    "customer_id",
-  );
+  // Honor the OMS Fields picker: skip customer matches when those fields are unchecked.
+  const selectedSearchFields = String(req.query?.searchFields || "")
+    .split(",")
+    .map((field) => field.trim())
+    .filter(Boolean);
+  const customerFieldsSelected =
+    selectedSearchFields.length === 0 ||
+    selectedSearchFields.some((field) => field === "name" || field === "phone" || field === "email");
+  const searchExtraOrClauses = customerFieldsSelected
+    ? await findUserRefSearchClauses(
+        req.query?.search,
+        req.user?.company_id,
+        "customer_id",
+      )
+    : [];
 
   const response = await handleGenericGetAll(req, "order", {
     filter,
