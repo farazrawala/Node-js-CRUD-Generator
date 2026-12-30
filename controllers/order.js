@@ -3241,10 +3241,10 @@ function buildOrderTagsFilter(query = {}) {
   }
   const confirmationTags = ["confirmed_by_email", "confirmed_by_sms", "confirmed_by_whatsapp", "confirmed_by_call"];
   if (confirmationTags.every((t) => tags.includes(t))) {
-    // OMS Confirmed tile: confirmed orders not yet given a courier tracking number.
+    // OMS Confirmed tile: confirmed pending orders not yet given a courier tracking number.
     return {
       $and: [
-        { tags: { $in: tags } },
+        { tags: { $in: tags }, order_status: /^pending$/i },
         {
           $or: [
             { courier_tracking_number: { $exists: false } },
