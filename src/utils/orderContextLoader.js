@@ -138,7 +138,7 @@ async function loadOrderContext(orderId, opts = {}) {
   }
 
   const shippingAddress = {
-    name: order.name || customer?.name || "",
+    name: pickConsigneeName(order, customer),
     phone: order.phone || customer?.phone || "",
     email: order.email || customer?.email || "",
     address: order.address || customer?.address || "",
@@ -207,6 +207,37 @@ function courierRemarksText(order) {
   return "";
 }
 
+/**
+ * Courier consignee name. The orders list prefers the linked customer record
+ * (`Zafar`) while `order.name` can still hold address text dumped into the
+ * name field. Leopard rejects consignment_name_eng over 50 characters.
+ * @param {object} order
+ * @param {object|null} customer
+ * @returns {string}
+ */
+function pickConsigneeName(order = {}, customer = null) {
+  const customerName = String(
+    customer?.name || customer?.fullName || customer?.full_name || "",
+  ).trim();
+  const orderName = String(order?.name || "").trim();
+
+  if (customerName && customerName.length <= 50) {
+    if (!orderName || orderName.length > 50) return customerName;
+    const orderLower = orderName.toLowerCase();
+    const customerLower = customerName.toLowerCase();
+    if (
+      orderLower !== customerLower &&
+      orderLower.startsWith(customerLower) &&
+      orderName.length > customerName.length + 5
+    ) {
+      return customerName;
+    }
+  }
+
+  const chosen = orderName || customerName || "";
+  return chosen.length > 50 ? chosen.slice(0, 50).trim() : chosen;
+}
+
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
@@ -225,4 +256,9 @@ function productWeightToKg(raw) {
   return n;
 }
 
-module.exports = { loadOrderContext, productWeightToKg, courierRemarksText };
+module.exports = {
+  loadOrderContext,
+  productWeightToKg,
+  courierRemarksText,
+  pickConsigneeName,
+};
