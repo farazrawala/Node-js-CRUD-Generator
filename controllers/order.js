@@ -9809,6 +9809,49 @@ async function order_update_address(req, res) {
     });
   }
 
+  // List rows prefer the linked customer name, so keep that record in sync
+  // when OMS edits name / email / phone on the order.
+  const customerId = coalesceObjectId(updatedOrder.customer_id);
+  const customerPatch = {};
+  if ($set.name !== undefined) {
+    const nextName = String($set.name || "").trim();
+    if (nextName) customerPatch.name = nextName;
+  }
+  if ($set.email !== undefined) {
+    customerPatch.email = String($set.email || "").trim();
+  }
+  if ($set.phone !== undefined) {
+    customerPatch.phone = $set.phone;
+  }
+  if (customerId && Object.keys(customerPatch).length) {
+    const customerDoc = await User.findOne({
+      _id: customerId,
+      company_id: companyId,
+    });
+    if (customerDoc) {
+      const previousEmail = customerDoc.email;
+      if (customerPatch.name) customerDoc.name = customerPatch.name;
+      if (customerPatch.phone !== undefined) customerDoc.phone = customerPatch.phone;
+      if (customerPatch.email !== undefined) customerDoc.email = customerPatch.email;
+      try {
+        await customerDoc.save();
+      } catch {
+        if (customerPatch.email !== undefined) {
+          customerDoc.email = previousEmail;
+          try {
+            if (customerPatch.name) customerDoc.name = customerPatch.name;
+            if (customerPatch.phone !== undefined) {
+              customerDoc.phone = customerPatch.phone;
+            }
+            await customerDoc.save();
+          } catch {
+            // Order contact fields are already saved.
+          }
+        }
+      }
+    }
+  }
+
   // Tag is applied only on create. A later address edit must not add it back.
   // If the address is now complete, drop a tag that was set at creation.
   if (
@@ -9825,6 +9868,15 @@ async function order_update_address(req, res) {
         { $pull: { tags: "incomplete_address" } },
       );
       updatedOrder = await Order.findById(orderId).lean();
+    }
+  }
+
+  if (customerId) {
+    const populatedCustomer = await User.findById(customerId)
+      .select("name email phone")
+      .lean();
+    if (populatedCustomer) {
+      updatedOrder = { ...updatedOrder, customer_id: populatedCustomer };
     }
   }
 
