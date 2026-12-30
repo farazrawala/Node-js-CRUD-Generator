@@ -4,7 +4,7 @@
  */
 
 const CourierService = require("../services/CourierService");
-const { CourierError } = require("../couriers/errors");
+const { CourierError, clientSafeCourierHttpStatus } = require("../couriers/errors");
 const { logControllerError } = require("../../utils/logControllerError");
 const { createApplicationLog } = require("../../utils/applicationLogs");
 const CourierFactory = require("../couriers/CourierFactory");
@@ -25,7 +25,7 @@ function companyIdFromReq(req) {
 }
 
 function sendError(res, err) {
-  const status = err.httpStatus || err.status || 500;
+  const status = clientSafeCourierHttpStatus(err.httpStatus || err.status || 500);
   const providerResponse = err.details?.response;
   const statusMessage =
     err.details?.statusMessage ||

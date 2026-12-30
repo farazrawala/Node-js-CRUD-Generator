@@ -150,6 +150,16 @@ function configMissing(provider, companyId) {
   );
 }
 
+/**
+ * Cloudflare replaces origin 502/504 bodies with its own HTML page, so the
+ * booking dialog never sees the courier message and shows "HTTP error! status: 502".
+ */
+function clientSafeCourierHttpStatus(status) {
+  const code = Number(status) || 500;
+  if (code === 502 || code === 504) return 422;
+  return code;
+}
+
 function fromProviderMessage(message, opts = {}) {
   const msg = String(message || "Courier API error");
   const lower = msg.toLowerCase();
@@ -175,7 +185,7 @@ function fromProviderMessage(message, opts = {}) {
 
   return new CourierError(msg, {
     code: opts.code || "PROVIDER_ERROR",
-    httpStatus: opts.httpStatus || 502,
+    httpStatus: clientSafeCourierHttpStatus(opts.httpStatus || 422),
     details: opts.details ?? { message: msg },
     retryable: opts.retryable,
   });
@@ -197,4 +207,5 @@ module.exports = {
   shipmentNotFound,
   configMissing,
   fromProviderMessage,
+  clientSafeCourierHttpStatus,
 };

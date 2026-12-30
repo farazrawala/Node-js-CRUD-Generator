@@ -16,6 +16,10 @@ const {
 } = require("../src/couriers/constants");
 const CourierFactory = require("../src/couriers/CourierFactory");
 const {
+  fromProviderMessage,
+  clientSafeCourierHttpStatus,
+} = require("../src/couriers/errors");
+const {
   encryptSecret,
   decryptSecret,
   maskSensitive,
@@ -224,6 +228,17 @@ describe("courier errors", () => {
     const err = new CourierError("x", { code: "Y", httpStatus: 409 });
     assert.equal(err.httpStatus, 409);
     assert.equal(err.code, "Y");
+  });
+
+  it("keeps provider booking failures off HTTP 502 so Cloudflare does not hide the message", () => {
+    const err = fromProviderMessage("Leopard rejected the packet", {
+      provider: "Leopard",
+    });
+    assert.equal(err.httpStatus, 422);
+    assert.equal(err.message, "Leopard rejected the packet");
+    assert.equal(clientSafeCourierHttpStatus(502), 422);
+    assert.equal(clientSafeCourierHttpStatus(504), 422);
+    assert.equal(clientSafeCourierHttpStatus(401), 401);
   });
 });
 

@@ -161,8 +161,17 @@ class LeopardCourier extends BaseCourier {
       res.data?.order?.track_number;
 
     if (!statusOk || !tracking) {
+      const rawText =
+        typeof res.data === "string"
+          ? res.data.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 240)
+          : "";
       const failMsg =
-        res.data?.error || res.data?.message || "Leopard booking failed";
+        res.data?.error ||
+        res.data?.message ||
+        rawText ||
+        (res.status >= 400
+          ? `Leopard booking failed (HTTP ${res.status})`
+          : "Leopard booking failed");
       courierLogger.bookingFailed({
         provider: this.providerName,
         orderId: String(order._id),
@@ -181,6 +190,7 @@ class LeopardCourier extends BaseCourier {
         },
         city: order.city,
         weight: order.weightKg,
+        httpStatus: 422,
       });
     }
 
