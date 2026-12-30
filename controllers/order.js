@@ -214,20 +214,28 @@ async function attachCourierTrackingToOrders(orders) {
   const courierClockByShipment = new Map();
   const inTransitSinceByShipment = new Map();
   if (CourierTracking) {
-    const scanEvents = await CourierTracking.find({
-      shipment_id: { $in: shipments.map((shipment) => shipment._id) },
-      event_time: { $ne: null },
-    })
-      .select("shipment_id event_time description raw_response")
-      .lean();
+    const scanEvents = await CourierTracking.aggregate([
+      {
+        $match: {
+          shipment_id: { $in: shipments.map((shipment) => shipment._id) },
+          event_time: { $ne: null },
+          description: { $not: /^shipment booked$/i },
+        },
+      },
+      {
+        $group: {
+          _id: "$shipment_id",
+          booked: { $min: "$event_time" },
+          last: { $max: "$event_time" },
+        },
+      },
+    ]);
     for (const event of scanEvents) {
-      const instant = courierScanInstant(event);
-      if (!instant) continue;
-      const key = String(event.shipment_id);
-      const slot = courierClockByShipment.get(key) || { booked: null, last: null };
-      if (!slot.booked || instant < slot.booked) slot.booked = instant;
-      if (!slot.last || instant > slot.last) slot.last = instant;
-      courierClockByShipment.set(key, slot);
+      const key = String(event._id);
+      courierClockByShipment.set(key, {
+        booked: event.booked || null,
+        last: event.last || null,
+      });
     }
     const inTransitEvents = await CourierTracking.aggregate([
       {
@@ -3312,6 +3320,54 @@ function normalizeOrderListSearchTerm(search) {
   return t;
 }
 
+/** Company-wide status totals used by the OMS dashboard tiles. */
+async function loadOrderDashboardCounts(companyId, extraFilter = {}) {
+  const companyObjectId =
+    companyId instanceof mongoose.Types.ObjectId
+      ? companyId
+      : mongoose.Types.ObjectId.isValid(String(companyId))
+        ? new mongoose.Types.ObjectId(String(companyId))
+        : companyId;
+  const match = {
+    status: "active",
+    deletedAt: null,
+    company_id: companyObjectId,
+    ...extraFilter,
+  };
+  const [trackingStatusRows, orderStatusRows, returnCount, inTransitCount, returnInTransitCount] =
+    await Promise.all([
+      Order.aggregate([{ $match: match }, { $group: { _id: "$tracking_status", count: { $sum: 1 } } }]),
+      Order.aggregate([{ $match: match }, { $group: { _id: "$order_status", count: { $sum: 1 } } }]),
+      Order.countDocuments({ ...match, ...buildOrderStatusFilter("return") }),
+      Order.countDocuments({ ...match, ...buildTrackingStatusFilter("In Transit") }),
+      Order.countDocuments({ ...match, ...buildTrackingStatusFilter("Return in Transit") }),
+    ]);
+  const order_status_counts = orderStatusRows.reduce((counts, row) => {
+    if (typeof row._id === "string" && row._id.trim()) {
+      counts[row._id] = row.count;
+    }
+    return counts;
+  }, {});
+  for (const key of Object.keys(order_status_counts)) {
+    if (isReturnFamilyStatusKey(key)) delete order_status_counts[key];
+  }
+  order_status_counts.return = returnCount;
+  const tracking_status_counts = trackingStatusRows.reduce((counts, row) => {
+    if (typeof row._id === "string" && row._id.trim()) {
+      if (
+        !isStoredInTransitTrackingStatus(row._id) &&
+        !isStoredReturnInTransitTrackingStatus(row._id)
+      ) {
+        counts[row._id] = row.count;
+      }
+    }
+    return counts;
+  }, {});
+  tracking_status_counts["In Transit"] = inTransitCount;
+  tracking_status_counts["Return in Transit"] = returnInTransitCount;
+  return { tracking_status_counts, order_status_counts };
+}
+
 /**
  * Shared list: active orders + line items (same response as get-order-by-order-item).
  * Query: optional `startDate` / `endDate` (or `from` / `to`, `start_date` / `end_date`) on order `createdAt`.
@@ -3462,6 +3518,34 @@ async function getOrdersWithItems(
       )
     : [];
 
+  const includeTrackingStatusCounts =
+    !deletedOnly && String(req.query?.includeTrackingStatusCounts).toLowerCase() === "true";
+  const countsOnly = ["1", "true"].includes(
+    String(req.query?.countsOnly || "").trim().toLowerCase(),
+  );
+  const skipLineItems = ["1", "true"].includes(
+    String(req.query?.skipLineItems || "").trim().toLowerCase(),
+  );
+
+  if (countsOnly && !String(req.query?.search || "").trim()) {
+    const total = await Order.countDocuments(filter);
+    const dashboardCounts = includeTrackingStatusCounts
+      ? await loadOrderDashboardCounts(req.user?.company_id, extraFilter)
+      : {};
+    return res.status(200).json({
+      success: true,
+      status: 200,
+      data: [],
+      pagination: {
+        total,
+        count: 0,
+        skip: req.query.skip ? parseInt(req.query.skip, 10) : 0,
+        limit: req.query.limit ? parseInt(req.query.limit, 10) : 1,
+      },
+      ...dashboardCounts,
+    });
+  }
+
   const response = await handleGenericGetAll(req, "order", {
     filter,
     excludeFields: [],
@@ -3476,93 +3560,11 @@ async function getOrdersWithItems(
     return res.status(response.status).json(response);
   }
 
-  const includeTrackingStatusCounts =
-    !deletedOnly && String(req.query?.includeTrackingStatusCounts).toLowerCase() === "true";
-  let trackingStatusCounts;
-  let orderStatusCounts;
-  if (includeTrackingStatusCounts) {
-    const companyId = req.user?.company_id;
-    const companyObjectId =
-      companyId instanceof mongoose.Types.ObjectId
-        ? companyId
-        : mongoose.Types.ObjectId.isValid(String(companyId))
-          ? new mongoose.Types.ObjectId(String(companyId))
-          : companyId;
-    const trackingStatusRows = await Order.aggregate([
-      {
-        $match: {
-          status: "active",
-          deletedAt: null,
-          company_id: companyObjectId,
-          ...extraFilter,
-        },
-      },
-      {
-        $group: {
-          _id: "$tracking_status",
-          count: { $sum: 1 },
-        },
-      },
-    ]);
-    const orderStatusRows = await Order.aggregate([
-      {
-        $match: {
-          status: "active",
-          deletedAt: null,
-          company_id: companyObjectId,
-          ...extraFilter,
-        },
-      },
-      {
-        $group: {
-          _id: "$order_status",
-          count: { $sum: 1 },
-        },
-      },
-    ]);
-    orderStatusCounts = orderStatusRows.reduce((counts, row) => {
-      if (typeof row._id === "string" && row._id.trim()) {
-        counts[row._id] = row.count;
-      }
-      return counts;
-    }, {});
-    for (const key of Object.keys(orderStatusCounts)) {
-      if (isReturnFamilyStatusKey(key)) delete orderStatusCounts[key];
-    }
-    const returnListMatch = {
-      status: "active",
-      deletedAt: null,
-      company_id: companyObjectId,
-      ...extraFilter,
-      ...buildOrderStatusFilter("return"),
-    };
-    orderStatusCounts.return = await Order.countDocuments(returnListMatch);
-    trackingStatusCounts = trackingStatusRows.reduce((counts, row) => {
-      if (typeof row._id === "string" && row._id.trim()) {
-        if (
-          !isStoredInTransitTrackingStatus(row._id) &&
-          !isStoredReturnInTransitTrackingStatus(row._id)
-        ) {
-          counts[row._id] = row.count;
-        }
-      }
-      return counts;
-    }, {});
-    trackingStatusCounts["In Transit"] = await Order.countDocuments({
-      status: "active",
-      deletedAt: null,
-      company_id: companyObjectId,
-      ...extraFilter,
-      ...buildTrackingStatusFilter("In Transit"),
-    });
-    trackingStatusCounts["Return in Transit"] = await Order.countDocuments({
-      status: "active",
-      deletedAt: null,
-      company_id: companyObjectId,
-      ...extraFilter,
-      ...buildTrackingStatusFilter("Return in Transit"),
-    });
-  }
+  const dashboardCounts = includeTrackingStatusCounts
+    ? await loadOrderDashboardCounts(req.user?.company_id, extraFilter)
+    : {};
+  const trackingStatusCounts = dashboardCounts.tracking_status_counts;
+  const orderStatusCounts = dashboardCounts.order_status_counts;
 
   const orderIds = response.data.map((o) => o._id).filter(Boolean);
   if (orderIds.length === 0) {
@@ -3579,10 +3581,13 @@ async function getOrdersWithItems(
       { deletedAt: { $exists: true, $ne: null } }
     : { status: "active", deletedAt: null }),
   };
-  const items = await OrderItem.find(itemFilter)
-    .populate("product_id")
-    .sort({ createdAt: 1 })
-    .lean();
+  const items = skipLineItems
+    ? []
+    : await OrderItem.find(itemFilter)
+        .select("order_id product_id name qty price subtotal")
+        .populate({ path: "product_id", select: "product_name name sku" })
+        .sort({ createdAt: 1 })
+        .lean();
 
   const itemsByOrderId = new Map();
   for (const id of orderIds) {
