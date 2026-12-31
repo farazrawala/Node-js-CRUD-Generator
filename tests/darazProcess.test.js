@@ -19,6 +19,10 @@ const {
   createDarazListing,
   buildDarazProductUpdateXml,
   buildDarazPlaceholderImageBuffer,
+  extractDarazOrders,
+  listDarazOrders,
+  darazOrdersPageOffset,
+  DARAZ_ORDERS_API_PAGE_SIZE,
 } = require("../controllers/darazProcess");
 
 describe("darazProcess category matching", () => {
@@ -661,5 +665,65 @@ describe("darazProcess variable product create", () => {
       /without a category/,
     );
     assert.deepEqual(client.calls, []);
+  });
+});
+
+describe("darazProcess order listing", () => {
+  it("reads both array and nested Daraz order payloads", () => {
+    assert.equal(extractDarazOrders({ orders: [{ order_id: 1 }, { order_id: 2 }] }).length, 2);
+    assert.equal(
+      extractDarazOrders({ orders: { order: [{ order_id: 3 }, { order_id: 4 }] } }).length,
+      2,
+    );
+  });
+
+  it("pages Daraz orders in hundreds because smaller offsets are ignored", () => {
+    assert.equal(DARAZ_ORDERS_API_PAGE_SIZE, 100);
+    assert.equal(darazOrdersPageOffset(1), 0);
+    assert.equal(darazOrdersPageOffset(2), 100);
+  });
+
+  it("asks Daraz for a wide created_after window and keeps only the newest requested orders", async () => {
+    const calls = [];
+    const client = {
+      async call(path, params) {
+        calls.push({ path, params });
+        return {
+          countTotal: 7,
+          orders: Array.from({ length: 7 }, (_, idx) => ({ order_id: idx + 1 })),
+        };
+      },
+    };
+
+    const result = await listDarazOrders(client, {
+      offset: 0,
+      limit: 20,
+      sortDir: "DESC",
+    });
+
+    assert.equal(calls[0].path, "/orders/get");
+    assert.equal(calls[0].params.created_after, "2018-01-01T00:00:00+0000");
+    assert.equal(calls[0].params.sort_direction, "DESC");
+    assert.equal(calls[0].params.limit, "100");
+    assert.equal(result.orders.length, 7);
+  });
+
+  it("slices a 100-order Daraz page down to the requested newest batch", async () => {
+    const client = {
+      async call() {
+        return {
+          countTotal: 558,
+          orders: Array.from({ length: 100 }, (_, idx) => ({ order_id: idx + 1 })),
+        };
+      },
+    };
+    const result = await listDarazOrders(client, {
+      offset: 0,
+      limit: 20,
+      sortDir: "DESC",
+    });
+    assert.equal(result.orders.length, 20);
+    assert.equal(result.orders[0].order_id, 1);
+    assert.equal(result.orders[19].order_id, 20);
   });
 });

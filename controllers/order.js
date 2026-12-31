@@ -3320,6 +3320,56 @@ function normalizeOrderListSearchTerm(search) {
   return t;
 }
 
+function escapeOrderListRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * OMS list query filters the generic getter does not apply on its own:
+ * `integration_id`, `order_type`, and `order_website_status`.
+ * @param {Record<string, unknown>} query
+ * @returns {{ filter: Record<string, unknown>, error: { status: number, body: object } | null }}
+ */
+function buildOrderListScopeFilter(query = {}) {
+  const filter = {};
+  const rawIntegration = String(query.integration_id ?? query.integrationId ?? "").trim();
+  if (rawIntegration) {
+    const integrationOid = coalesceObjectId(rawIntegration);
+    if (
+      !(integrationOid instanceof mongoose.Types.ObjectId) ||
+      !mongoose.Types.ObjectId.isValid(String(integrationOid))
+    ) {
+      return {
+        filter: {},
+        error: {
+          status: 400,
+          body: {
+            success: false,
+            status: 400,
+            error: "Invalid integration_id",
+            message: "Use a valid store id for integration_id",
+          },
+        },
+      };
+    }
+    filter.integration_id = integrationOid;
+  }
+
+  const orderType = String(query.order_type ?? query.orderType ?? "")
+    .trim()
+    .toLowerCase();
+  if (orderType) filter.order_type = orderType;
+
+  const websiteStatus = String(
+    query.order_website_status ?? query.websiteStatus ?? query.orderWebsiteStatus ?? "",
+  ).trim();
+  if (websiteStatus) {
+    filter.order_website_status = new RegExp(`^${escapeOrderListRegex(websiteStatus)}$`, "i");
+  }
+
+  return { filter, error: null };
+}
+
 /** Company-wide status totals used by the OMS dashboard tiles. */
 async function loadOrderDashboardCounts(companyId, extraFilter = {}) {
   const companyObjectId =
@@ -3372,6 +3422,7 @@ async function loadOrderDashboardCounts(companyId, extraFilter = {}) {
  * Shared list: active orders + line items (same response as get-order-by-order-item).
  * Query: optional `startDate` / `endDate` (or `from` / `to`, `start_date` / `end_date`) on order `createdAt`.
  * Optional `sortBy` / `sortOrder` (whitelisted Order fields; default createdAt desc).
+ * Optional `integration_id`, `order_type`, and `order_website_status` narrow the list.
  * @param {import("express").Request} req
  * @param {import("express").Response} res
  * @param {Record<string, unknown>} [extraFilter]
@@ -3389,6 +3440,11 @@ async function getOrdersWithItems(
   const dateResolved = resolveReportCreatedAtFilter(req.query || {}, false);
   if (dateResolved.error) {
     return res.status(dateResolved.error.status).json(dateResolved.error.body);
+  }
+
+  const scopeResolved = buildOrderListScopeFilter(req.query || {});
+  if (scopeResolved.error) {
+    return res.status(scopeResolved.error.status).json(scopeResolved.error.body);
   }
 
   const createdAtFilter = { ...(dateResolved.createdAt || {}) };
@@ -3450,6 +3506,7 @@ async function getOrdersWithItems(
     : { status: "active", deletedAt: null }),
     company_id: req.user?.company_id,
     ...extraFilter,
+    ...scopeResolved.filter,
     ...buildOrderStatusFilter(req.query?.order_status),
     ...(typeof req.query?.tracking_status === "string"
       ? buildTrackingStatusFilter(req.query.tracking_status)
@@ -12102,6 +12159,7 @@ module.exports = {
   order_update_preferred_courier,
   dropIncompleteAddressWhenConfirmedByCall,
   buildNotConfirmedByCallFilter,
+  buildOrderListScopeFilter,
   order_sync_critical_tag,
   order_run_critical_tag_rules,
   order_run_confirmed_by_call_rules,

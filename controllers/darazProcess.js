@@ -2670,18 +2670,44 @@ async function pullDarazOrderToPos(remoteOrder, ctx) {
   return importDarazOrderToPos(remoteOrder, ctx);
 }
 
+/** Daraz PK `/orders/get` requires CreatedAfter or UpdatedAfter. */
+const DARAZ_ORDERS_CREATED_AFTER_ALL = "2018-01-01T00:00:00+0000";
+/**
+ * Live PK currently ignores limit/offset below 100 and always returns up to
+ * 100 orders. Page in hundreds, then slice locally when a smaller batch is needed.
+ */
+const DARAZ_ORDERS_API_PAGE_SIZE = 100;
+
+function extractDarazOrders(data) {
+  const raw = data?.orders;
+  if (Array.isArray(raw)) return raw;
+  if (raw && Array.isArray(raw.order)) return raw.order;
+  if (raw && raw.order != null) return asArray(raw.order);
+  if (Array.isArray(data?.order)) return data.order;
+  return asArray(raw || data?.order);
+}
+
+function darazOrdersPageOffset(page) {
+  const safePage = Math.max(1, Number(page) || 1);
+  return (safePage - 1) * DARAZ_ORDERS_API_PAGE_SIZE;
+}
+
 async function listDarazOrders(client, { offset, limit, createdAfter, sortDir }) {
+  const requestedLimit = Math.max(1, Number(limit) || DARAZ_ORDERS_API_PAGE_SIZE);
   const params = {
     offset: String(offset || 0),
-    limit: String(limit || 50),
+    // Ask for the page size the live API actually honors.
+    limit: String(DARAZ_ORDERS_API_PAGE_SIZE),
     sort_by: "created_at",
     sort_direction: sortDir || "ASC",
+    created_after: createdAfter || DARAZ_ORDERS_CREATED_AFTER_ALL,
   };
-  if (createdAfter) params.created_after = createdAfter;
   const data = await client.call("/orders/get", params);
+  const orders = extractDarazOrders(data).slice(0, requestedLimit);
   return {
-    orders: asArray(data?.orders || data?.order),
-    count: Number(data?.count || data?.ordersTotal) || 0,
+    orders,
+    count: Number(data?.countTotal || data?.count || data?.ordersTotal) || orders.length,
+    pageSize: DARAZ_ORDERS_API_PAGE_SIZE,
   };
 }
 
@@ -3563,11 +3589,17 @@ async function fetch_order(req, res, process) {
   const { client, error } = buildDarazClient(integration);
   if (error) return res.status(400).json({ success: false, message: error });
 
-  const { limit, page } = resolveBatchPagination(process);
-  const offset = (page - 1) * limit;
+  const { page } = resolveBatchPagination(process);
+  const limit = DARAZ_ORDERS_API_PAGE_SIZE;
+  const offset = darazOrdersPageOffset(page);
 
   try {
-    const { orders } = await listDarazOrders(client, { offset, limit });
+    const { orders } = await listDarazOrders(client, {
+      offset,
+      limit,
+      createdAfter: DARAZ_ORDERS_CREATED_AFTER_ALL,
+      sortDir: "ASC",
+    });
     const remoteOrders = await hydrateDarazOrders(client, orders);
     const stats = createFetchOrderStats();
     const importCtx = { companyId, process, stats, req };
@@ -3645,15 +3677,14 @@ async function fetch_latest_order(req, res, process) {
   if (error) return res.status(400).json({ success: false, message: error });
 
   const limit = resolveLatestOrderBatchLimit(process);
-  const createdAfter = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
-    .toISOString()
-    .replace(/\.\d{3}Z$/, "+0000");
 
   try {
+    // Same as Woo/Shopify: the 20 newest store orders, not a 7-day window.
+    // Daraz still requires created_after, so use a wide start date and sort DESC.
     const { orders } = await listDarazOrders(client, {
       offset: 0,
       limit,
-      createdAfter,
+      createdAfter: DARAZ_ORDERS_CREATED_AFTER_ALL,
       sortDir: "DESC",
     });
     const remoteOrders = await hydrateDarazOrders(client, orders);
@@ -3763,10 +3794,13 @@ async function pull_order(req, res, process) {
       });
     }
 
-    const { limit, page } = resolveBatchPagination(process);
+    const { page } = resolveBatchPagination(process);
+    const limit = DARAZ_ORDERS_API_PAGE_SIZE;
     const { orders } = await listDarazOrders(client, {
-      offset: (page - 1) * limit,
+      offset: darazOrdersPageOffset(page),
       limit,
+      createdAfter: DARAZ_ORDERS_CREATED_AFTER_ALL,
+      sortDir: "ASC",
     });
     const remoteOrders = await hydrateDarazOrders(client, orders);
     for (const remote of remoteOrders) {
@@ -4015,4 +4049,9 @@ module.exports = {
   createDarazListing,
   buildDarazProductUpdateXml,
   buildDarazPlaceholderImageBuffer,
+  extractDarazOrders,
+  listDarazOrders,
+  darazOrdersPageOffset,
+  DARAZ_ORDERS_API_PAGE_SIZE,
+  DARAZ_ORDERS_CREATED_AFTER_ALL,
 };
