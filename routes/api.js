@@ -245,6 +245,11 @@ const {
   getDarazCategoryAttributes,
   darazOAuthCallback,
 } = require("../controllers/integration");
+const {
+  getDarazOrderDocument,
+  getDarazSellerNote,
+  setDarazInvoiceNumber,
+} = require("../controllers/darazProcess");
 const { unlinkSyncProduct } = require("../controllers/sync_product");
 
 const {
@@ -1322,6 +1327,9 @@ router.get(
 router.get("/purchase_return/purchases", findPurchaseReturnPurchases);
 router.get("/order/total-sales-current-month", findTotalSalesByOrder);
 router.get("/order/get-order-by-order-no/:id", getOrderByOrderNo);
+router.get("/order/daraz-document/:id", getDarazOrderDocument);
+router.get("/order/daraz-seller-note/:id", getDarazSellerNote);
+router.post("/order/daraz-invoice-number/:id", setDarazInvoiceNumber);
 router.get("/order/public-get-order-by-order-no/:id", getOrderByOrderNo);
 router.get(
   "/order/public-stale-tracking-orders",

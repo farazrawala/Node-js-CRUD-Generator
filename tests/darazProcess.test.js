@@ -23,6 +23,14 @@ const {
   listDarazOrders,
   darazOrdersPageOffset,
   DARAZ_ORDERS_API_PAGE_SIZE,
+  extractDarazItemLogistics,
+  parseDarazLogisticTrace,
+  buildDarazLogistics,
+  resolveDarazExactStatus,
+  darazInvoiceNumber,
+  darazSellerNote,
+  decodeDarazDocument,
+  buildDarazPickListHtml,
 } = require("../controllers/darazProcess");
 
 describe("darazProcess category matching", () => {
@@ -725,5 +733,127 @@ describe("darazProcess order listing", () => {
     assert.equal(result.orders.length, 20);
     assert.equal(result.orders[0].order_id, 1);
     assert.equal(result.orders[19].order_id, 20);
+  });
+});
+
+describe("darazProcess logistic status", () => {
+  it("reads tracking number and courier from order items", () => {
+    const logistics = extractDarazItemLogistics([
+      {
+        status: "delivered",
+        tracking_code: "PK-DEX205187613",
+        shipment_provider: "Drop-off: PK-DEX, Delivery: PK-DEX",
+        package_id: "FP005011276171648",
+      },
+    ]);
+    assert.equal(logistics.tracking_number, "PK-DEX205187613");
+    assert.equal(logistics.courier_name, "PK-DEX");
+    assert.equal(logistics.item_status, "delivered");
+  });
+
+  it("uses the latest Daraz logistic trace title as tracking status", () => {
+    const parsed = parseDarazLogisticTrace({
+      result: {
+        data: [
+          {
+            package_detail_info_list: [
+              {
+                tracking_number: "PK-DEX205187613",
+                logistic_detail_info_list: [
+                  {
+                    title: "Out for Delivery",
+                    description: "Your parcel is currently out for delivery with PK-DEX",
+                    package_location_name: "Karachi - Gulshan-e-Iqbal",
+                    event_time: 1785848783133,
+                  },
+                  {
+                    title: "Delivered",
+                    description: "Your parcel has been delivered",
+                    event_time: 1785943756799,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    assert.equal(parsed.tracking_number, "PK-DEX205187613");
+    assert.equal(parsed.latest.status, "Delivered");
+    assert.equal(parsed.events.length, 2);
+  });
+
+  it("falls back to the item status when Daraz has no logistic timeline yet", () => {
+    const logistics = buildDarazLogistics(
+      [{ status: "pending", tracking_code: "", shipment_provider: "PK-DEX" }],
+      { result: { data: [] } },
+    );
+    assert.equal(logistics.tracking_status, "Pending");
+    assert.equal(logistics.courier_name, "PK-DEX");
+    assert.equal(logistics.tracking_history.length, 0);
+  });
+
+  it("keeps the seller-center returning status when the last trace title is still Delivered", () => {
+    assert.equal(
+      resolveDarazExactStatus({
+        itemStatus: "shipped_back",
+        traceTitle: "Delivered",
+      }),
+      "In Transit: Returning to seller",
+    );
+    const logistics = buildDarazLogistics(
+      [{ status: "returned", tracking_code: "PK-DEX1", shipment_provider: "PK-DEX" }],
+      {
+        result: {
+          data: [
+            {
+              package_detail_info_list: [
+                {
+                  logistic_detail_info_list: [
+                    { title: "Delivered", event_time: 1 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    );
+    assert.equal(logistics.exact_courier_status, "Returned");
+  });
+});
+
+describe("darazProcess seller documents", () => {
+  it("reads the first Daraz invoice number and seller note", () => {
+    assert.equal(
+      darazInvoiceNumber([
+        { invoice_number: "" },
+        { invoice_number: "LHO22" },
+      ]),
+      "LHO22",
+    );
+    assert.equal(darazSellerNote({ remarks: "Pack carefully", buyer_note: "Call" }), "Pack carefully");
+    assert.equal(darazSellerNote({ remarks: "", buyer_note: "Call" }), "Call");
+  });
+
+  it("decodes a Daraz document and builds a pick list", () => {
+    const html = "<html><body>Invoice LHO22</body></html>";
+    const decoded = decodeDarazDocument({
+      document: {
+        file: Buffer.from(html, "utf8").toString("base64"),
+        mime_type: "text/html",
+        document_type: "invoice",
+      },
+    });
+    assert.equal(decoded.html, html);
+    assert.equal(decoded.document_type, "invoice");
+    const pickList = buildDarazPickListHtml(
+      { order_no: "ORD-1400", name: "Moees" },
+      [{ name: "Shirt", sku: "SH-1", qty: 2 }],
+    );
+    assert.match(pickList, /Pick list/);
+    assert.match(pickList, /Shirt/);
+    assert.match(pickList, /SH-1/);
+    assert.match(pickList, />2</);
   });
 });

@@ -12,6 +12,8 @@ const Category = require("../models/category");
 const Brand = require("../models/brands");
 const Product = require("../models/product");
 const OrderItem = require("../models/order_item");
+const Order = require("../models/order");
+const Integration = require("../models/integration");
 const { recordOrderStatusUpdate } = require("../utils/orderStatusHistory");
 const SyncProduct = require("../models/sync_product");
 const SyncCategory = require("../models/sync_category");
@@ -2465,7 +2467,7 @@ function normalizeDarazOrderItem(item) {
   };
 }
 
-function normalizeDarazOrder(order, items = []) {
+function normalizeDarazOrder(order, items = [], logistics = null) {
   const shipping = order?.address_shipping || {};
   const billing = order?.address_billing || shipping;
   const status = asArray(order?.statuses)[0] || order?.status || "";
@@ -2486,14 +2488,226 @@ function normalizeDarazOrder(order, items = []) {
     shipping: mapDarazAddressToBilling(shipping, order),
     address_shipping: shipping,
     address_billing: billing,
+    logistics: logistics || buildDarazLogistics(items, null, order),
+    invoice_number: darazInvoiceNumber(items),
+    remarks: String(order?.remarks || "").trim(),
+    buyer_note: String(order?.buyer_note || "").trim(),
   };
+}
+
+function darazInvoiceNumber(items) {
+  return (
+    asArray(items)
+      .map((item) => String(item?.invoice_number || "").trim())
+      .find(Boolean) || ""
+  );
+}
+
+function darazSellerNote(order) {
+  return String(order?.remarks || order?.buyer_note || order?.note || "").trim();
+}
+
+async function applyDarazOrderExtras(existing, remoteOrder) {
+  if (!existing?._id || !remoteOrder) return false;
+  const patch = {};
+  const invoiceNumber = String(remoteOrder.invoice_number || "").trim();
+  if (invoiceNumber && invoiceNumber !== String(existing.invoice_number || "").trim()) {
+    patch.invoice_number = invoiceNumber;
+  }
+  const sellerNote = darazSellerNote(remoteOrder);
+  if (sellerNote && !String(existing.note || "").trim()) {
+    patch.note = sellerNote;
+  }
+  if (!Object.keys(patch).length) return false;
+  await Order.updateOne({ _id: existing._id }, { $set: patch });
+  return true;
+}
+
+function pickDarazCourierName(provider) {
+  const text = String(provider || "").trim();
+  if (!text) return "";
+  const delivery = text.match(/Delivery:\s*([^,]+)/i);
+  if (delivery?.[1]) return delivery[1].trim();
+  return text.replace(/^Drop-off:\s*/i, "").split(",")[0].trim();
+}
+
+function darazStatusKey(status) {
+  return String(status || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+}
+
+function isDarazReturnFamilyStatus(status) {
+  return [
+    "returned",
+    "shipped_back",
+    "shipped_back_success",
+    "failed",
+    "failed_delivery",
+    "lost_by_3pl",
+    "damaged_by_3pl",
+  ].includes(darazStatusKey(status));
+}
+
+function readableDarazItemStatus(status) {
+  const key = darazStatusKey(status);
+  const map = {
+    unpaid: "Unpaid",
+    pending: "Pending",
+    packed: "Packed",
+    ready_to_ship: "Ready to Ship",
+    shipped: "In Transit",
+    delivered: "Delivered",
+    canceled: "Canceled",
+    cancelled: "Canceled",
+    returned: "Returned",
+    failed: "Failed Delivery",
+    failed_delivery: "Failed Delivery",
+    shipped_back: "In Transit: Returning to seller",
+    shipped_back_success: "Package Returned",
+    lost_by_3pl: "Lost by courier",
+    damaged_by_3pl: "Damaged by courier",
+  };
+  return map[key] || String(status || "").trim();
+}
+
+function resolveDarazExactStatus({
+  itemStatus = "",
+  orderStatus = "",
+  traceTitle = "",
+} = {}) {
+  const raw = String(itemStatus || orderStatus || "").trim();
+  const title = String(traceTitle || "").trim();
+  if (isDarazReturnFamilyStatus(raw)) {
+    if (title && !/^delivered$/i.test(title)) return title;
+    return readableDarazItemStatus(raw);
+  }
+  return title || readableDarazItemStatus(raw);
+}
+
+function extractDarazItemLogistics(items) {
+  const list = asArray(items);
+  const withTracking =
+    list.find((item) => String(item?.tracking_code || "").trim()) || list[0] || {};
+  return {
+    tracking_number: String(withTracking?.tracking_code || "").trim(),
+    courier_name: pickDarazCourierName(withTracking?.shipment_provider),
+    item_status: String(withTracking?.status || "").trim(),
+    package_id: String(withTracking?.package_id || "").trim(),
+  };
+}
+
+function parseDarazLogisticTrace(trace) {
+  const result = trace?.result || trace || {};
+  const packages = asArray(result.data || result.module).flatMap((row) =>
+    asArray(row?.package_detail_info_list),
+  );
+  const pkg = packages[0] || {};
+  const events = asArray(pkg.logistic_detail_info_list)
+    .map((event) => {
+      const eventTime = Number(event?.event_time) || 0;
+      return {
+        status: String(event?.title || event?.detail_type || "").trim(),
+        description: String(event?.description || "").trim(),
+        station: String(event?.package_location_name || "").trim(),
+        timestamp: eventTime || undefined,
+        date: eventTime ? new Date(eventTime).toISOString() : "",
+        status_code: String(event?.status_code || "").trim(),
+        detail_type: String(event?.detail_type || "").trim(),
+      };
+    })
+    .filter((event) => event.status || event.description)
+    .sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
+  return {
+    tracking_number: String(pkg.tracking_number || "").trim(),
+    events,
+    latest: events[events.length - 1] || null,
+  };
+}
+
+function buildDarazLogistics(items, trace, order = null) {
+  const fromItems = extractDarazItemLogistics(items);
+  const fromTrace = parseDarazLogisticTrace(trace);
+  const latest = fromTrace.latest;
+  const orderStatus = asArray(order?.statuses)[0] || order?.status || "";
+  const trackingStatus = resolveDarazExactStatus({
+    itemStatus: fromItems.item_status,
+    orderStatus,
+    traceTitle: latest?.status || "",
+  });
+  const trackingNumber = fromTrace.tracking_number || fromItems.tracking_number;
+  const history = fromTrace.events;
+  const details = {
+    source: "daraz",
+    courier: fromItems.courier_name,
+    tracking_number: trackingNumber,
+    package_id: fromItems.package_id,
+    item_status: fromItems.item_status,
+    status: trackingStatus,
+    description: latest?.description || "",
+    tracking: history,
+  };
+  return {
+    tracking_number: trackingNumber,
+    courier_name: fromItems.courier_name,
+    tracking_status: trackingStatus,
+    exact_courier_status: trackingStatus,
+    tracking_details: JSON.stringify(details),
+    tracking_history: history,
+  };
+}
+
+function darazLogisticsPatch(logistics) {
+  if (!logistics) return {};
+  const patch = {
+    last_tracking_sync: new Date(),
+  };
+  if (logistics.tracking_number) {
+    patch.courier_tracking_number = logistics.tracking_number;
+  }
+  if (logistics.tracking_status) {
+    patch.tracking_status = logistics.tracking_status;
+    patch.exact_courier_status = logistics.exact_courier_status || logistics.tracking_status;
+    patch.last_tracking_activity_sync = new Date();
+  }
+  if (logistics.tracking_details) patch.tracking_details = logistics.tracking_details;
+  if (Array.isArray(logistics.tracking_history) && logistics.tracking_history.length) {
+    patch.tracking_history = logistics.tracking_history;
+  }
+  return patch;
+}
+
+async function applyDarazLogisticsToPosOrder(orderId, logistics) {
+  if (!orderId || !logistics) return false;
+  const patch = darazLogisticsPatch(logistics);
+  if (!patch.tracking_status && !patch.courier_tracking_number) return false;
+  await Order.updateOne({ _id: orderId }, { $set: patch });
+  return true;
+}
+
+async function fetchDarazLogisticTrace(client, orderId) {
+  if (!orderId) return null;
+  try {
+    return await client.call("/logistic/order/trace", {
+      order_id: String(orderId),
+    });
+  } catch (err) {
+    console.warn(
+      `Daraz logistic/order/trace ${orderId} failed:`,
+      err?.message || err,
+    );
+    return null;
+  }
 }
 
 async function fetchDarazOrderItems(client, orderId) {
   const data = await client.call("/order/items/get", {
     order_id: String(orderId),
   });
-  return asArray(data?.order_items || data?.orderItems);
+  // Live PK returns the item list as `data: [...]`, not `{ order_items: [...] }`.
+  if (Array.isArray(data)) return data;
+  return asArray(data?.order_items || data?.orderItems || data);
 }
 
 async function fetchDarazProductDetail(client, itemId, fallback) {
@@ -2543,13 +2757,18 @@ async function importDarazOrderToPos(remoteOrder, ctx) {
     integrationOrderId,
   });
   if (existing) {
+    const logisticsUpdated = await applyDarazLogisticsToPosOrder(
+      existing._id,
+      remoteOrder?.logistics,
+    );
+    const extrasUpdated = await applyDarazOrderExtras(existing, remoteOrder);
     const backfill = await backfillPosOrderLinesIfEmpty(
       existing,
       remoteOrder,
       "daraz",
       ctx,
     );
-    if (backfill?.backfilled) {
+    if (backfill?.backfilled || logisticsUpdated || extrasUpdated) {
       stats.updated = (stats.updated || 0) + 1;
       return;
     }
@@ -2600,7 +2819,8 @@ async function importDarazOrderToPos(remoteOrder, ctx) {
     zip: addressFields.zip,
     country: addressFields.country || "PK",
     description: externalRef,
-    note: remoteOrderCustomerNote(remoteOrder, "daraz"),
+    note: remoteOrderCustomerNote(remoteOrder, "daraz") || darazSellerNote(remoteOrder),
+    invoice_number: String(remoteOrder?.invoice_number || "").trim(),
     integration_order_id: integrationOrderId,
     discount: Number(remoteOrder?.discount_total) || 0,
     shipment: Number(remoteOrder?.shipping_total) || 0,
@@ -2615,6 +2835,7 @@ async function importDarazOrderToPos(remoteOrder, ctx) {
     }),
     order_type: "website",
     order_website_status: resolveOrderWebsiteStatus(remoteOrder, "daraz"),
+    ...darazLogisticsPatch(remoteOrder?.logistics),
     transaction_number: generateTransactionNumber(),
     integration_id: integrationId,
     company_id: companyId,
@@ -2724,7 +2945,10 @@ async function hydrateDarazOrders(client, orders) {
         err?.message || err,
       );
     }
-    hydrated.push(normalizeDarazOrder(order, items));
+    const trace = await fetchDarazLogisticTrace(client, orderId);
+    hydrated.push(
+      normalizeDarazOrder(order, items, buildDarazLogistics(items, trace, order)),
+    );
   }
   return hydrated;
 }
@@ -3769,7 +3993,12 @@ async function pull_order(req, res, process) {
       const data = await client.call("/order/get", { order_id: String(remoteId) });
       const order = data?.orders?.[0] || data?.order || data;
       const items = await fetchDarazOrderItems(client, remoteId);
-      const remote = normalizeDarazOrder(order, items);
+      const trace = await fetchDarazLogisticTrace(client, remoteId);
+      const remote = normalizeDarazOrder(
+        order,
+        items,
+        buildDarazLogistics(items, trace, order),
+      );
       await pullDarazOrderToPos(remote, importCtx);
       return finishPullOrderBatch(req, res, process, {
         fetched: 1,
@@ -4020,6 +4249,289 @@ async function push_order_tracking(req, res, process) {
   }
 }
 
+function escapeDarazHtml(value) {
+  return String(value || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function isDarazAuthError(err) {
+  return /IllegalAccessToken|InvalidAccessToken|access token/i.test(
+    String(err?.message || err || ""),
+  );
+}
+
+function decodeDarazDocument(data, fallbackType) {
+  const doc = data?.document || data || {};
+  const file = String(doc.file || "");
+  if (!file) {
+    throw new Error("Daraz did not return a printable document.");
+  }
+  return {
+    document_type: String(doc.document_type || fallbackType || "").trim(),
+    mime_type: String(doc.mime_type || "text/html").trim() || "text/html",
+    html: Buffer.from(file, "base64").toString("utf8"),
+  };
+}
+
+function buildDarazPickListHtml(order, items) {
+  const rows = asArray(items)
+    .map((item) => {
+      const name = escapeDarazHtml(item?.name || item?.product_name || "Item");
+      const sku = escapeDarazHtml(item?.sku || item?.shop_sku || item?.SellerSku || "");
+      const qty = Number(item?.quantity ?? item?.qty) || 1;
+      return `<tr><td>${name}</td><td>${sku}</td><td style="text-align:right">${qty}</td></tr>`;
+    })
+    .join("");
+  const orderNo = escapeDarazHtml(order?.order_no || order?.integration_order_id || "");
+  const customer = escapeDarazHtml(order?.name || "");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Pick list ${orderNo}</title>
+<style>
+  body { font-family: Arial, sans-serif; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  p { margin: 0 0 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border: 1px solid #ccc; padding: 6px 8px; text-align: left; }
+</style></head><body>
+<h1>Pick list</h1>
+<p>Order ${orderNo}${customer ? ` · ${customer}` : ""}</p>
+<table><thead><tr><th>Item</th><th>SKU</th><th>Qty</th></tr></thead><tbody>${rows || `<tr><td colspan="3">No items</td></tr>`}</tbody></table>
+</body></html>`;
+}
+
+async function loadDarazOrderContext(req) {
+  const companyId = coalesceObjectId(req.user?.company_id);
+  if (!companyId) {
+    const err = new Error("Sign in to use Daraz order actions.");
+    err.status = 401;
+    throw err;
+  }
+  const orderId = coalesceObjectId(req.params?.id);
+  if (!orderId) {
+    const err = new Error("Order id is required.");
+    err.status = 400;
+    throw err;
+  }
+  const order = await Order.findOne({
+    _id: orderId,
+    company_id: companyId,
+    $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }],
+  }).lean();
+  if (!order) {
+    const err = new Error("Order not found.");
+    err.status = 404;
+    throw err;
+  }
+  const integrationId = coalesceObjectId(order.integration_id?._id || order.integration_id);
+  const integration = integrationId
+    ? await Integration.findById(integrationId).lean()
+    : null;
+  if (!integration || String(integration.store_type || "").toLowerCase() !== "daraz") {
+    const err = new Error("This order is not a Daraz order.");
+    err.status = 400;
+    throw err;
+  }
+  const remoteId = resolveRemoteOrderIdFromPosOrder(order, "daraz");
+  if (!remoteId) {
+    const err = new Error("Daraz order id is missing on this POS order.");
+    err.status = 400;
+    throw err;
+  }
+  return { order, integration, remoteId };
+}
+
+async function withDarazClient(integration, work) {
+  let row = integration;
+  let built = buildDarazClient(row);
+  if (built.error) {
+    const err = new Error(built.error);
+    err.status = 400;
+    throw err;
+  }
+  try {
+    return await work(built.client);
+  } catch (err) {
+    if (!isDarazAuthError(err) || !row?.refresh_token) throw err;
+    const { refreshDarazAccessToken } = require("../utils/darazTokenRefresh");
+    await refreshDarazAccessToken({
+      appKey: row.key,
+      appSecret: row.secret,
+      refreshToken: row.refresh_token,
+      integrationId: row._id,
+    });
+    row = await Integration.findById(row._id).lean();
+    built = buildDarazClient(row);
+    if (built.error) {
+      const next = new Error(built.error);
+      next.status = 400;
+      throw next;
+    }
+    return work(built.client);
+  }
+}
+
+async function fetchDarazPrintableDocument(client, docType, orderItemIds) {
+  const data = await client.call("/order/document/get", {
+    doc_type: docType,
+    order_item_ids: JSON.stringify(orderItemIds),
+  });
+  return decodeDarazDocument(data, docType);
+}
+
+async function getDarazOrderDocument(req, res) {
+  try {
+    const { order, integration, remoteId } = await loadDarazOrderContext(req);
+    const requested = String(req.query?.doc_type || req.body?.doc_type || "invoice")
+      .trim()
+      .toLowerCase();
+    const docKey =
+      requested === "printinvoice" || requested === "invoice"
+        ? "invoice"
+        : requested === "printpicklist" || requested === "picklist"
+          ? "picklist"
+          : requested === "printmanifest" || requested === "manifest" || requested === "carriermanifest"
+            ? "carrierManifest"
+            : requested === "printall" || requested === "all"
+              ? "all"
+              : requested === "shippinglabel"
+                ? "shippingLabel"
+                : "";
+    if (!docKey) {
+      return res.status(400).json({
+        success: false,
+        message: "doc_type must be invoice, picklist, manifest, or all.",
+      });
+    }
+
+    const documents = await withDarazClient(integration, async (client) => {
+      const items = await fetchDarazOrderItems(client, remoteId);
+      const orderItemIds = items
+        .map((item) => item?.order_item_id)
+        .filter((id) => id != null && String(id).trim() !== "");
+      if (!orderItemIds.length && docKey !== "picklist") {
+        throw new Error("Daraz order items are missing, so the document cannot be printed.");
+      }
+
+      const pickList = async () => {
+        try {
+          if (orderItemIds.length) {
+            return await fetchDarazPrintableDocument(client, "picklist", orderItemIds);
+          }
+        } catch (err) {
+          console.warn("Daraz picklist document unavailable:", err?.message || err);
+        }
+        const posItems = await OrderItem.find({ order_id: order._id }).lean();
+        return {
+          document_type: "picklist",
+          mime_type: "text/html",
+          html: buildDarazPickListHtml(order, posItems.length ? posItems : items),
+        };
+      };
+
+      if (docKey === "picklist") return [await pickList()];
+      if (docKey === "invoice" || docKey === "shippingLabel" || docKey === "carrierManifest") {
+        return [await fetchDarazPrintableDocument(client, docKey, orderItemIds)];
+      }
+
+      const printed = [];
+      for (const type of ["invoice", "shippingLabel", "carrierManifest"]) {
+        printed.push(await fetchDarazPrintableDocument(client, type, orderItemIds));
+      }
+      printed.push(await pickList());
+      return printed;
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        order_id: remoteId,
+        documents,
+      },
+    });
+  } catch (error) {
+    console.error("Daraz document failed:", error?.message || error);
+    return res.status(error?.status || 500).json({
+      success: false,
+      message: error?.message || "Failed to load the Daraz document.",
+    });
+  }
+}
+
+async function getDarazSellerNote(req, res) {
+  try {
+    const { order, integration, remoteId } = await loadDarazOrderContext(req);
+    const remote = await withDarazClient(integration, (client) =>
+      client.call("/order/get", { order_id: String(remoteId) }),
+    );
+    const sellerNote = darazSellerNote(remote || {});
+    if (sellerNote && !String(order.note || "").trim()) {
+      await Order.updateOne({ _id: order._id }, { $set: { note: sellerNote } });
+    }
+    return res.status(200).json({
+      success: true,
+      data: {
+        note: sellerNote || String(order.note || "").trim(),
+        remarks: String(remote?.remarks || "").trim(),
+        buyer_note: String(remote?.buyer_note || "").trim(),
+      },
+    });
+  } catch (error) {
+    console.error("Daraz seller note failed:", error?.message || error);
+    return res.status(error?.status || 500).json({
+      success: false,
+      message: error?.message || "Failed to load the Daraz seller note.",
+    });
+  }
+}
+
+async function setDarazInvoiceNumber(req, res) {
+  try {
+    const { order, integration, remoteId } = await loadDarazOrderContext(req);
+    const invoiceNumber = String(
+      req.body?.invoice_number || req.query?.invoice_number || "",
+    ).trim();
+    if (!invoiceNumber) {
+      return res.status(400).json({
+        success: false,
+        message: "invoice_number is required.",
+      });
+    }
+
+    await withDarazClient(integration, async (client) => {
+      const items = await fetchDarazOrderItems(client, remoteId);
+      const orderItemIds = items
+        .map((item) => item?.order_item_id)
+        .filter((id) => id != null && String(id).trim() !== "");
+      if (!orderItemIds.length) {
+        throw new Error("Daraz order items are missing, so the invoice number cannot be set.");
+      }
+      for (const orderItemId of orderItemIds) {
+        await client.call("/order/invoice_number/set", {
+          order_item_id: String(orderItemId),
+          invoice_number: invoiceNumber,
+        });
+      }
+    });
+
+    await Order.updateOne(
+      { _id: order._id },
+      { $set: { invoice_number: invoiceNumber } },
+    );
+    return res.status(200).json({
+      success: true,
+      data: { invoice_number: invoiceNumber },
+    });
+  } catch (error) {
+    console.error("Daraz invoice number failed:", error?.message || error);
+    return res.status(error?.status || 500).json({
+      success: false,
+      message: error?.message || "Failed to set the Daraz invoice number.",
+    });
+  }
+}
+
 module.exports = {
   buildDarazClient,
   fetch_category,
@@ -4054,4 +4566,16 @@ module.exports = {
   darazOrdersPageOffset,
   DARAZ_ORDERS_API_PAGE_SIZE,
   DARAZ_ORDERS_CREATED_AFTER_ALL,
+  extractDarazItemLogistics,
+  parseDarazLogisticTrace,
+  buildDarazLogistics,
+  readableDarazItemStatus,
+  resolveDarazExactStatus,
+  darazInvoiceNumber,
+  darazSellerNote,
+  decodeDarazDocument,
+  buildDarazPickListHtml,
+  getDarazOrderDocument,
+  getDarazSellerNote,
+  setDarazInvoiceNumber,
 };

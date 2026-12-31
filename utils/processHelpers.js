@@ -371,6 +371,8 @@ function remoteOrderCustomerNote(remoteOrder, store) {
         remoteOrder.note,
         remoteOrder.order_note,
         remoteOrder.notes,
+        remoteOrder.remarks,
+        remoteOrder.buyer_note,
       ];
   for (const value of candidates) {
     const text = String(value ?? "").trim();
@@ -1767,8 +1769,15 @@ function resolveOrderWebsiteStatus(remoteOrder, store) {
       raw = "shipped";
     } else if (rawStatus === "canceled" || rawStatus === "cancelled") {
       raw = "cancelled";
-    } else if (rawStatus === "returned") raw = "refunded";
-    else if (rawStatus === "packed" || rawStatus === "pending") raw = "confirmed";
+    } else if (
+      rawStatus === "returned" ||
+      rawStatus === "shipped_back" ||
+      rawStatus === "shipped_back_success"
+    ) {
+      raw = "return";
+    } else if (rawStatus === "failed" || rawStatus === "failed_delivery") {
+      raw = "failed";
+    } else if (rawStatus === "packed" || rawStatus === "pending") raw = "confirmed";
     else raw = "pending";
   } else {
     raw = remoteOrder?.status || "";

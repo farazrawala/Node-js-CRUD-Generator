@@ -370,6 +370,12 @@ const modelSchema = new mongoose.Schema(
       field_name: "Integration Order ID",
     },
 
+    /** Seller invoice number from Daraz (`invoice_number` on the order item). */
+    invoice_number: {
+      type: String,
+      field_name: "Invoice Number",
+    },
+
     email: {
       type: String,
       // required: true,
