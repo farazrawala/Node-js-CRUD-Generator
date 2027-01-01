@@ -710,6 +710,28 @@ const modelSchema = new mongoose.Schema(
       field_name: "Shipper Advice History",
     },
 
+    /** Latest outcome recorded by a WhatsApp call audience (POST /api/chat/rules/:id/call-result). */
+    last_call_outcome: {
+      type: String,
+      enum: ["", "answered", "no_answer", "busy", "failed"],
+      default: "",
+    },
+    last_call_at: { type: Date, default: null },
+    call_history: {
+      type: [
+        {
+          outcome: { type: String, default: "" },
+          phone: { type: String, default: "" },
+          durationSec: { type: Number, default: null },
+          note: { type: String, default: "" },
+          rule_id: { type: mongoose.Schema.Types.ObjectId, ref: "wa_rule", default: null },
+          by: { type: mongoose.Schema.Types.ObjectId, ref: "user", default: null },
+          at: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
+
     tags: {
       type: [String],
       enum: {

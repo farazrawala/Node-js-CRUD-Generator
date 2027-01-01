@@ -888,6 +888,7 @@ router.post("/chat/rules/saved", whatsappRulesCtrl.createSaved);
 router.patch("/chat/rules/saved/:id", whatsappRulesCtrl.updateSaved);
 router.delete("/chat/rules/saved/:id", whatsappRulesCtrl.deleteSaved);
 router.post("/chat/rules/saved/:id/run", whatsappRulesCtrl.runSaved);
+router.post("/chat/rules/:id/call-result", whatsappRulesCtrl.callResult);
 
 // Email Marketing (SMTP connections, templates, campaigns) — company from the Bearer token.
 const emailMarketingCtrl = require("../controllers/email_marketing");
@@ -940,6 +941,24 @@ router.post("/abandoned-checkouts/sync", abandonedCheckoutCtrl.syncStores);
 router.get("/abandoned-checkouts/public-sync", abandonedCheckoutCtrl.publicSync);
 router.get("/abandoned-checkouts/:id", abandonedCheckoutCtrl.detail);
 router.post("/abandoned-checkouts/:id/refresh", abandonedCheckoutCtrl.refresh);
+
+const stampCtrl = require("../controllers/stamp");
+router.get("/stamp/settings", stampCtrl.getSettings);
+router.put("/stamp/settings", stampCtrl.saveSettings);
+router.post("/stamp/orders/:orderId/issue", stampCtrl.issueForOrder);
+router.get("/stamp/orders/:orderId", stampCtrl.orderStatus);
+router.get("/stamp/cards", stampCtrl.listCards);
+router.get("/stamp/cards/:id", stampCtrl.getCard);
+router.post("/stamp/cards/:id/adjust", stampCtrl.adjustCard);
+router.post("/stamp/cards/:id/claim", stampCtrl.claimReward);
+router.get("/stamp/rewards", stampCtrl.listRewards);
+router.get("/stamp/fraud", stampCtrl.listFraud);
+router.post("/stamp/fraud/:id/resolve", stampCtrl.resolveFraud);
+router.get("/stamp/reports", stampCtrl.reports);
+router.get("/stamp/public/:token", stampCtrl.publicGet);
+router.post("/stamp/public/:token/scan", stampCtrl.publicScan);
+router.get("/stamp/public-issue/:orderRef", stampCtrl.publicIssue);
+router.post("/stamp/public-issue/:orderRef", stampCtrl.publicIssue);
 require("../utils/abandonedCheckoutSync").startExpiryScheduler();
 // Starts due scheduled campaigns and resumes senders stopped by a restart.
 require("../utils/emailMarketingSender").startScheduler();

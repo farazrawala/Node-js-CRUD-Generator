@@ -12,15 +12,23 @@
  * Filters (spec op first; the aliases after it are accepted too):
  *   tracking        missing | has          (courier_tracking_number, aliases tracking_number / tracking_id)
  *   tag             has | missing (not_has) value: tag
+ *   no_tags         none                   orders with no tags at all
  *   order_status    eq (is) | is_not        value: status or [statuses]
  *   city            eq (is) | contains | is_not   value: text (case-insensitive)
  *   payment_method  eq (is) | is_not        value: account id (payment_method_accounts_id)
+ *   order_age       within                 value: positive whole hours, e.g. "24"
+ *   order_date      between                value: "YYYY-MM-DD..YYYY-MM-DD" (inclusive, store TZ or Asia/Karachi)
+ *   last_call_outcome eq (is) | is_not     value: answered | no_answer | busy | failed (or a list);
+ *                                          is_not also matches orders never called
  */
 const mongoose = require("mongoose");
 
 const TRACKING_FIELDS = ["courier_tracking_number", "tracking_number", "tracking_id"];
 const NON_BLANK = /\S/;
 const MAX_FILTERS = 20;
+const DEFAULT_TIMEZONE = "Asia/Karachi";
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+const CALL_OUTCOMES = ["answered", "no_answer", "busy", "failed"];
 
 class RuleError extends Error {
   constructor(message) {
@@ -56,6 +64,96 @@ function trackingCriteria(op) {
   throw new RuleError(`Unknown tracking operator: ${op}`);
 }
 
+function isValidTimeZone(tz) {
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveTimeZone(rule = {}) {
+  const tz = String(rule.timezone || "").trim();
+  return tz && isValidTimeZone(tz) ? tz : DEFAULT_TIMEZONE;
+}
+
+function parseYmd(value, label) {
+  const raw = String(value || "").trim();
+  if (!YMD.test(raw)) throw new RuleError(`${label} must be a date like 2026-12-31`);
+  const [year, month, day] = raw.split("-").map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
+    throw new RuleError(`${label} is not a real date`);
+  }
+  return raw;
+}
+
+/** Offset of `timeZone` at `utcMs`: local clock interpreted as UTC, minus the instant. */
+function timeZoneOffsetMs(utcMs, timeZone) {
+  const whole = utcMs - (utcMs % 1000);
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(whole));
+  const num = (type) => Number(parts.find((p) => p.type === type)?.value);
+  const hour = num("hour") === 24 ? 0 : num("hour");
+  const asUtc = Date.UTC(num("year"), num("month") - 1, num("day"), hour, num("minute"), num("second"));
+  return asUtc - whole;
+}
+
+/** Instant of a local wall time in `timeZone`. */
+function zonedLocalTime(ymd, hour, minute, second, ms, timeZone) {
+  const [year, month, day] = ymd.split("-").map(Number);
+  const wallAsUtc = Date.UTC(year, month - 1, day, hour, minute, second, 0);
+  let utc = wallAsUtc - timeZoneOffsetMs(wallAsUtc, timeZone);
+  utc = wallAsUtc - timeZoneOffsetMs(utc, timeZone);
+  return new Date(utc + ms);
+}
+
+function noTagsCriteria(op) {
+  if (op !== "none") throw new RuleError(`Unknown no_tags operator: ${op}`);
+  return {
+    $or: [
+      { tags: { $exists: false } },
+      { tags: null },
+      { tags: { $eq: [] } },
+      { tags: "" },
+      { tags: { $regex: /^\s*$/ } },
+    ],
+  };
+}
+
+function orderAgeCriteria(op, value) {
+  if (op !== "within") throw new RuleError(`Unknown order_age operator: ${op}`);
+  const raw = String(value ?? "").trim();
+  if (!/^[1-9]\d*$/.test(raw)) throw new RuleError("order_age must be a positive whole number of hours");
+  const hours = Number(raw);
+  return { createdAt: { $gte: new Date(Date.now() - hours * 60 * 60 * 1000) } };
+}
+
+function orderDateCriteria(op, value, timeZone) {
+  if (op !== "between") throw new RuleError(`Unknown order_date operator: ${op}`);
+  const raw = String(value ?? "").trim();
+  const parts = raw.split("..");
+  if (parts.length !== 2) throw new RuleError("order_date must look like 2026-12-31..2027-01-01");
+  const from = parseYmd(parts[0], "order_date from");
+  const to = parseYmd(parts[1], "order_date to");
+  if (from > to) throw new RuleError("order_date from must be on or before to");
+  return {
+    createdAt: {
+      $gte: zonedLocalTime(from, 0, 0, 0, 0, timeZone),
+      $lte: zonedLocalTime(to, 23, 59, 59, 999, timeZone),
+    },
+  };
+}
+
 const OP_ALIASES = { is: "eq", not_has: "missing" };
 
 function normalizeOp(op) {
@@ -63,12 +161,18 @@ function normalizeOp(op) {
   return OP_ALIASES[raw] || raw;
 }
 
-function filterCriteria(filter) {
+function filterCriteria(filter, timeZone = DEFAULT_TIMEZONE) {
   const field = String(filter?.field || "");
   const op = normalizeOp(filter?.op);
   switch (field) {
     case "tracking":
       return trackingCriteria(op);
+    case "no_tags":
+      return noTagsCriteria(op);
+    case "order_age":
+      return orderAgeCriteria(op, filter?.value);
+    case "order_date":
+      return orderDateCriteria(op, filter?.value, timeZone);
     case "tag": {
       const [tag] = listValue(filter.value);
       if (op === "has") return { tags: tag };
@@ -96,6 +200,14 @@ function filterCriteria(filter) {
       if (op === "is_not") return { payment_method_accounts_id: { $nin: ids } };
       break;
     }
+    case "last_call_outcome": {
+      const outcomes = listValue(filter.value);
+      const bad = outcomes.find((o) => !CALL_OUTCOMES.includes(o));
+      if (bad) throw new RuleError(`Unknown call outcome: ${bad}`);
+      if (op === "eq") return { last_call_outcome: { $in: outcomes } };
+      if (op === "is_not") return { last_call_outcome: { $nin: outcomes } };
+      break;
+    }
     default:
       throw new RuleError(`Unknown filter field: ${field || "(empty)"}`);
   }
@@ -118,16 +230,16 @@ function sourceCriteria(source) {
  * before; the first filter's join is ignored). AND binds tighter than OR:
  * A AND B OR C AND D  →  (A and B) or (C and D).
  */
-function filterLogic(filters) {
+function filterLogic(filters, timeZone = DEFAULT_TIMEZONE) {
   const groups = [];
   filters.forEach((f, i) => {
     const join = String(f?.join || "and").toLowerCase();
     if (join !== "and" && join !== "or") throw new RuleError(`Unknown join: ${f.join}`);
     if (i === 0 || join === "and") {
       if (!groups.length) groups.push([]);
-      groups[groups.length - 1].push(filterCriteria(f));
+      groups[groups.length - 1].push(filterCriteria(f, timeZone));
     } else {
-      groups.push([filterCriteria(f)]);
+      groups.push([filterCriteria(f, timeZone)]);
     }
   });
   if (!groups.length) return null;
@@ -147,7 +259,7 @@ function buildRuleMatch(companyId, rule = {}, upTo) {
   const and = [];
   const source = sourceCriteria(rule.source);
   if (source) and.push(source);
-  const logic = filterLogic(used);
+  const logic = filterLogic(used, resolveTimeZone(rule));
   if (logic) and.push(logic);
   const match = { company_id: companyId, deletedAt: null };
   if (and.length) match.$and = and;
@@ -203,11 +315,19 @@ function filterLabel(filter, { paymentNameOf = (id) => id } = {}) {
       return op === "has" ? "Has tracking id" : "Does not have tracking id";
     case "tag":
       return op === "missing" ? `Does not have tag ${value}` : `Has tag ${value}`;
+    case "no_tags":
+      return "Has no tags";
+    case "order_age":
+      return `Placed in the last ${value} hours`;
+    case "order_date":
+      return `Order date ${value}`;
     case "order_status":
       return op === "is_not" ? `Order status is not ${value}` : `Order status is ${value}`;
     case "city":
       if (op === "contains") return `City contains ${value}`;
       return op === "is_not" ? `City is not ${value}` : `City is ${value}`;
+    case "last_call_outcome":
+      return op === "is_not" ? `Last call was not ${value}` : `Last call was ${value}`;
     case "payment_method": {
       const name = paymentNameOf(value) || value;
       return op === "is_not" ? `Payment method is not ${name}` : `Payment method is ${name}`;
@@ -244,6 +364,8 @@ function pickRecipients(orders, { dedupeByPhone = true, seenPhones = new Set(), 
 }
 
 module.exports = {
+  CALL_OUTCOMES,
+  DEFAULT_TIMEZONE,
   RuleError,
   TRACKING_FIELDS,
   buildRuleMatch,
@@ -252,5 +374,7 @@ module.exports = {
   normalizeRecipientPhone,
   pickRecipients,
   recipientFromOrder,
+  resolveTimeZone,
   trackingOf,
+  zonedLocalTime,
 };

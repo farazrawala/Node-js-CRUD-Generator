@@ -162,6 +162,12 @@ async function checkHeaderAuthentication(req, res, next) {
     /^\/api\/user\/get\/.*/, // /api/user/get/:id
     /^\/order\/public-get-order-by-order-no\/.*/, // public order lookup (no auth)
     /^\/api\/order\/public-get-order-by-order-no\/.*/, // public order lookup (no auth)
+    /^\/stamp\/public\/.*/, // public stamp card scan
+    /^\/api\/stamp\/public\/.*/,
+    /^\/pos_admin\/api\/stamp\/public\/.*/,
+    /^\/stamp\/public-issue\/.*/,
+    /^\/api\/stamp\/public-issue\/.*/,
+    /^\/pos_admin\/api\/stamp\/public-issue\/.*/,
     "/order/public-stale-tracking-orders", // public stale courier sync list (no auth)
     "/api/order/public-stale-tracking-orders",
     "/pos_admin/api/order/public-stale-tracking-orders",

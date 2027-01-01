@@ -13,6 +13,7 @@
  *   PATCH  /api/chat/rules/saved/:id
  *   DELETE /api/chat/rules/saved/:id
  *   POST   /api/chat/rules/saved/:id/run
+ *   POST   /api/chat/rules/:id/call-result   { orderId, phone, outcome, durationSec?, note? }
  *
  * company_id always comes from the Bearer token (never the body/query), so a
  * user only ever sees their own company's orders.
@@ -24,6 +25,7 @@ const WaRule = require("../models/wa_rule");
 const { coalesceObjectId } = require("../utils/modelHelper");
 const { RuleError, buildRuleMatch, filterLabel, pickRecipients } = require("../utils/whatsappRules");
 const {
+  parseCallResult,
   parseSavedRule,
   parseRunBody,
   parseUpdatedAt,
@@ -158,11 +160,24 @@ async function tags(req, res) {
   }
 }
 
-function ruleFromBody(body = {}) {
+async function timezoneForSource(companyId, source) {
+  if (String(source?.type || "") !== "store") return "Asia/Karachi";
+  const id = String(source.id || "").trim();
+  if (!/^[a-f0-9]{24}$/i.test(id)) return "Asia/Karachi";
+  const store = await Integration.findOne(
+    { _id: id, company_id: companyId, deletedAt: null },
+    { timezone: 1, time_zone: 1 },
+  ).lean();
+  return String(store?.timezone || store?.time_zone || "").trim() || "Asia/Karachi";
+}
+
+async function ruleFromBody(body = {}, companyId) {
+  const source = body.source || { type: "all" };
   return {
-    source: body.source || { type: "all" },
+    source,
     filters: Array.isArray(body.filters) ? body.filters : [],
     dedupeByPhone: body.dedupeByPhone !== false,
+    timezone: await timezoneForSource(companyId, source),
   };
 }
 
@@ -237,7 +252,7 @@ async function preview(req, res) {
   const companyId = companyIdOf(req);
   if (!companyId) return fail(res, 401, "Log in to the POS first");
   try {
-    const rule = ruleFromBody(req.body);
+    const rule = await ruleFromBody(req.body, companyId);
     const previewLimit = clampInt(req.body?.previewLimit, 20, 0, PREVIEW_LIMIT_MAX);
     buildRuleMatch(companyId, rule); // validate before any query
 
@@ -296,7 +311,7 @@ async function recipients(req, res) {
   const companyId = companyIdOf(req);
   if (!companyId) return fail(res, 401, "Log in to the POS first");
   try {
-    const rule = ruleFromBody(req.body);
+    const rule = await ruleFromBody(req.body, companyId);
     const limit = clampInt(req.body?.limit, 50, 1, BATCH_LIMIT_MAX);
     const skip = clampInt(req.body?.skip, 0, 0, Number.MAX_SAFE_INTEGER);
     const afterId = String(req.body?.afterId || "").trim();
@@ -471,7 +486,57 @@ async function runSaved(req, res) {
   }
 }
 
+/**
+ * Record one call's outcome against the order (call audiences). Sets
+ * last_call_outcome for the last_call_outcome filter and keeps the latest 50
+ * attempts in call_history.
+ */
+async function callResult(req, res) {
+  const companyId = companyIdOf(req);
+  if (!companyId) return fail(res, 401, "Log in to the POS first");
+  try {
+    const rule = await loadSavedRule(companyId, req.params?.id);
+    if (!rule) return fail(res, 404, "Rule not found");
+    if (rule.action !== "call") return fail(res, 400, "This rule does not place calls");
+    const result = parseCallResult(req.body);
+    const at = new Date();
+    const updated = await Order.findOneAndUpdate(
+      { _id: result.orderId, company_id: companyId, deletedAt: null },
+      {
+        $set: { last_call_outcome: result.outcome, last_call_at: at },
+        $push: {
+          call_history: {
+            $each: [{
+              outcome: result.outcome,
+              phone: result.phone,
+              durationSec: result.durationSec,
+              note: result.note,
+              rule_id: rule._id,
+              by: userIdOf(req),
+              at,
+            }],
+            $slice: -50,
+          },
+        },
+      },
+      { new: true, projection: { _id: 1, last_call_outcome: 1, last_call_at: 1 } },
+    ).lean();
+    if (!updated) return fail(res, 404, "Order not found");
+    return res.json({
+      success: true,
+      data: {
+        orderId: String(updated._id),
+        outcome: updated.last_call_outcome,
+        at: updated.last_call_at.toISOString(),
+      },
+    });
+  } catch (err) {
+    return handleError(res, err, "call result");
+  }
+}
+
 module.exports = {
+  callResult,
   sources,
   tags,
   preview,

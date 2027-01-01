@@ -7,9 +7,11 @@ const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 const {
   buildRuleMatch,
+  filterCriteria,
   normalizeRecipientPhone,
   pickRecipients,
   RuleError,
+  zonedLocalTime,
 } = require("../utils/whatsappRules");
 
 describe("whatsappRules helpers", () => {
@@ -46,6 +48,58 @@ describe("whatsappRules helpers", () => {
     assert.throws(() => buildRuleMatch(companyId, { filters: [{ field: "tag", op: "has" }] }), RuleError);
     assert.throws(() => buildRuleMatch(companyId, { source: { type: "store", id: "abc" } }), RuleError);
     assert.throws(() => buildRuleMatch(null, {}), RuleError);
+  });
+
+  it("matches orders with no tags at all", () => {
+    const criteria = filterCriteria({ field: "no_tags", op: "none" });
+    assert.ok(criteria.$or.some((c) => c.tags && c.tags.$eq && c.tags.$eq.length === 0));
+    assert.ok(criteria.$or.some((c) => c.tags === ""));
+    assert.throws(() => filterCriteria({ field: "no_tags", op: "has" }), RuleError);
+  });
+
+  it("matches orders placed within a positive whole number of hours", () => {
+    const before = Date.now();
+    const criteria = filterCriteria({ field: "order_age", op: "within", value: "24" });
+    const after = Date.now();
+    const gte = criteria.createdAt.$gte.getTime();
+    assert.ok(gte >= before - 24 * 3600 * 1000 - 5);
+    assert.ok(gte <= after - 24 * 3600 * 1000 + 5);
+    assert.throws(() => filterCriteria({ field: "order_age", op: "within", value: "0" }), RuleError);
+    assert.throws(() => filterCriteria({ field: "order_age", op: "within", value: "24.5" }), RuleError);
+    assert.throws(() => filterCriteria({ field: "order_age", op: "within", value: "-2" }), RuleError);
+    assert.throws(() => filterCriteria({ field: "order_age", op: "eq", value: "24" }), RuleError);
+  });
+
+  it("matches an inclusive order date range in Asia/Karachi", () => {
+    const criteria = filterCriteria(
+      { field: "order_date", op: "between", value: "2026-12-31..2027-01-01" },
+      "Asia/Karachi",
+    );
+    assert.equal(criteria.createdAt.$gte.toISOString(), zonedLocalTime("2026-12-31", 0, 0, 0, 0, "Asia/Karachi").toISOString());
+    assert.equal(criteria.createdAt.$lte.toISOString(), zonedLocalTime("2027-01-01", 23, 59, 59, 999, "Asia/Karachi").toISOString());
+    assert.equal(criteria.createdAt.$gte.toISOString(), "2026-12-30T19:00:00.000Z");
+    assert.equal(criteria.createdAt.$lte.toISOString(), "2027-01-01T18:59:59.999Z");
+    assert.throws(() => filterCriteria({ field: "order_date", op: "between", value: "2026-12-31" }), RuleError);
+    assert.throws(() => filterCriteria({ field: "order_date", op: "between", value: "2027-01-02..2027-01-01" }), RuleError);
+    assert.throws(() => filterCriteria({ field: "order_date", op: "eq", value: "2026-12-31..2027-01-01" }), RuleError);
+  });
+
+  it("combines the new filters with AND and OR", () => {
+    const andMatch = buildRuleMatch(companyId, {
+      filters: [
+        { field: "no_tags", op: "none" },
+        { field: "order_age", op: "within", value: "48", join: "and" },
+      ],
+    });
+    assert.equal(andMatch.$and[0].$and.length, 2);
+
+    const orMatch = buildRuleMatch(companyId, {
+      filters: [
+        { field: "no_tags", op: "none" },
+        { field: "order_date", op: "between", value: "2026-12-31..2027-01-01", join: "or" },
+      ],
+    });
+    assert.equal(orMatch.$and[0].$or.length, 2);
   });
 
   it("dedupes phones across batches and counts unusable phones", () => {
@@ -416,5 +470,270 @@ describe("whatsapp-rules API", () => {
       400,
     );
     assert.equal((await call(ctrl.updateSaved, { name: "X" }, user, { id: "nope" })).statusCode, 404);
+  });
+
+  it("previews, sends and saves the new no_tags, order_age and order_date filters", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const now = Date.now();
+    const recent = new Date(now - 2 * 3600 * 1000);
+    const old = new Date(now - 80 * 3600 * 1000);
+    const inRange = zonedLocalTime("2026-12-31", 12, 0, 0, 0, "Asia/Karachi");
+    const outOfRange = zonedLocalTime("2026-12-29", 12, 0, 0, 0, "Asia/Karachi");
+    const extra = [
+      {
+        _id: new mongoose.Types.ObjectId(),
+        company_id: companyId,
+        integration_id: storeA,
+        name: "No Tags",
+        phone: "03001110001",
+        order_no: "NT-1",
+        order_status: "placed",
+        tags: [],
+        createdAt: recent,
+        deletedAt: null,
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        company_id: companyId,
+        integration_id: storeA,
+        name: "Blank Tags",
+        phone: "03001110002",
+        order_no: "NT-2",
+        order_status: "placed",
+        tags: "",
+        createdAt: recent,
+        deletedAt: null,
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        company_id: companyId,
+        integration_id: storeA,
+        name: "Has Tag",
+        phone: "03001110003",
+        order_no: "NT-3",
+        order_status: "placed",
+        tags: ["not_answering"],
+        createdAt: recent,
+        deletedAt: null,
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        company_id: companyId,
+        integration_id: storeA,
+        name: "Old Order",
+        phone: "03001110004",
+        order_no: "NT-4",
+        order_status: "placed",
+        tags: [],
+        createdAt: old,
+        deletedAt: null,
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        company_id: companyId,
+        integration_id: storeA,
+        name: "In Range",
+        phone: "03001110005",
+        order_no: "NT-5",
+        order_status: "placed",
+        tags: [],
+        createdAt: inRange,
+        deletedAt: null,
+      },
+      {
+        _id: new mongoose.Types.ObjectId(),
+        company_id: companyId,
+        integration_id: storeA,
+        name: "Out Of Range",
+        phone: "03001110006",
+        order_no: "NT-6",
+        order_status: "placed",
+        tags: [],
+        createdAt: outOfRange,
+        deletedAt: null,
+      },
+    ];
+    await Order.collection.insertMany(extra);
+
+    const matches = async (filters, orderNo) => {
+      const match = buildRuleMatch(companyId, {
+        source: { type: "store", id: String(storeA) },
+        filters,
+      });
+      return Order.countDocuments({ ...match, order_no: orderNo });
+    };
+
+    const noTags = await call(ctrl.preview, {
+      source: { type: "store", id: String(storeA) },
+      filters: [{ field: "no_tags", op: "none" }],
+      previewLimit: 0,
+    });
+    assert.equal(noTags.statusCode, 200);
+    assert.equal(await matches([{ field: "no_tags", op: "none" }], "NT-1"), 1);
+    assert.equal(await matches([{ field: "no_tags", op: "none" }], "NT-2"), 1);
+    assert.equal(await matches([{ field: "no_tags", op: "none" }], "NT-3"), 0);
+
+    const age = await call(ctrl.recipients, {
+      source: { type: "store", id: String(storeA) },
+      filters: [{ field: "order_age", op: "within", value: "24" }],
+      limit: 50,
+    });
+    assert.equal(age.statusCode, 200);
+    assert.equal(await matches([{ field: "order_age", op: "within", value: "24" }], "NT-1"), 1);
+    assert.equal(await matches([{ field: "order_age", op: "within", value: "24" }], "NT-4"), 0);
+
+    const range = await call(ctrl.preview, {
+      source: { type: "store", id: String(storeA) },
+      filters: [{ field: "order_date", op: "between", value: "2026-12-31..2027-01-01" }],
+      previewLimit: 0,
+    });
+    assert.equal(range.statusCode, 200);
+    assert.equal(await matches([{ field: "order_date", op: "between", value: "2026-12-31..2027-01-01" }], "NT-5"), 1);
+    assert.equal(await matches([{ field: "order_date", op: "between", value: "2026-12-31..2027-01-01" }], "NT-6"), 0);
+
+    const combinedFilters = [
+      { field: "no_tags", op: "none" },
+      { field: "order_age", op: "within", value: "24", join: "and" },
+      { field: "tag", op: "has", value: "not_answering", join: "or" },
+    ];
+    const combined = await call(ctrl.preview, {
+      source: { type: "store", id: String(storeA) },
+      filters: combinedFilters,
+      previewLimit: 0,
+    });
+    assert.equal(combined.statusCode, 200);
+    assert.equal(await matches(combinedFilters, "NT-1"), 1, "no tags AND recent");
+    assert.equal(await matches(combinedFilters, "NT-3"), 1, "OR has tag not_answering");
+    assert.equal(await matches(combinedFilters, "NT-4"), 0, "old untagged order is outside the AND group");
+
+    const saved = await call(ctrl.createSaved, savedBody({
+      name: "No tags today",
+      filters: [
+        { field: "no_tags", op: "none" },
+        { field: "order_age", op: "within", value: "72", join: "and" },
+        { field: "order_date", op: "between", value: "2026-12-31..2027-01-01", join: "or" },
+      ],
+    }));
+    assert.equal(saved.statusCode, 201);
+    assert.equal(saved.body.data.filters[0].field, "no_tags");
+    assert.equal((await call(ctrl.createSaved, savedBody({
+      filters: [{ field: "order_age", op: "within", value: "abc" }],
+    }))).statusCode, 400);
+    assert.equal((await call(ctrl.preview, {
+      filters: [{ field: "order_date", op: "between", value: "31-12-2026..01-01-2027" }],
+    })).statusCode, 400);
+  });
+  it("saves and loads message and call rules; old rules count as message", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const WaRule = require("../models/wa_rule");
+
+    const msg = await call(ctrl.createSaved, savedBody({ name: "Msg" }));
+    assert.equal(msg.statusCode, 201);
+    assert.equal(msg.body.data.action, "message");
+    assert.equal(msg.body.data.aiAgent, false);
+    assert.equal(msg.body.data.callScript, "");
+
+    const callRule = await call(ctrl.createSaved, savedBody({
+      name: "Call",
+      action: "call",
+      template: "",
+      callScript: "Confirm the order",
+      aiAgent: true,
+      dedupeByPhone: false,
+      minDelay: 10,
+      maxDelay: 20,
+    }));
+    assert.equal(callRule.statusCode, 201);
+    const c = callRule.body.data;
+    assert.equal(c.action, "call");
+    assert.equal(c.callScript, "Confirm the order");
+    assert.equal(c.aiAgent, true);
+    assert.equal(c.dedupeByPhone, false);
+    assert.equal(c.minDelay, 10);
+    assert.equal(c.maxDelay, 20);
+
+    const listed = (await call(ctrl.listSaved)).body.data;
+    assert.equal(listed.find((r) => r._id === c._id).action, "call");
+    assert.equal(listed.find((r) => r._id === msg.body.data._id).action, "message");
+
+    // PATCH without action keeps it; switching to message then needs a template.
+    const patched = await call(ctrl.updateSaved, { name: "Call 2", updatedAt: c.updatedAt }, user, { id: c._id });
+    assert.equal(patched.statusCode, 200);
+    assert.equal(patched.body.data.action, "call");
+    assert.equal(patched.body.data.aiAgent, true);
+    assert.equal((await call(ctrl.updateSaved, { action: "message", updatedAt: patched.body.data.updatedAt }, user, { id: c._id })).statusCode, 400);
+
+    const legacy = await WaRule.collection.insertOne({
+      name: "Legacy", source: { type: "all", id: "" }, filters: [], template: "Hi",
+      minDelay: 30, maxDelay: 60, company_id: companyId, deletedAt: null,
+      createdAt: new Date(), updatedAt: new Date(),
+    });
+    const legacyRow = (await call(ctrl.listSaved)).body.data.find((r) => r._id === String(legacy.insertedId));
+    assert.equal(legacyRow.action, "message");
+    assert.equal(legacyRow.aiAgent, false);
+  });
+
+  it("validates action, template and call settings", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    assert.equal((await call(ctrl.createSaved, savedBody({ action: "sms" }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ action: 1 }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ template: "" }))).statusCode, 400, "message needs a template");
+    assert.equal((await call(ctrl.createSaved, savedBody({ template: undefined }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ action: "call", template: "" }))).statusCode, 201);
+    assert.equal((await call(ctrl.createSaved, savedBody({ action: "call", aiAgent: "yes" }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ action: "call", callScript: 5 }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ action: "call", callScript: "x".repeat(4001) }))).statusCode, 400);
+    assert.equal((await call(ctrl.createSaved, savedBody({ action: "call", minDelay: 4 }))).statusCode, 400);
+  });
+
+  it("records call outcomes on the order and filters by them", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+    const callRule = (await call(ctrl.createSaved, savedBody({ name: "Calls", action: "call", template: "" }))).body.data;
+    const msgRule = (await call(ctrl.createSaved, savedBody({ name: "Msgs" }))).body.data;
+    const mk = (n) => ({
+      _id: new mongoose.Types.ObjectId(), company_id: companyId, integration_id: storeB,
+      name: `Caller ${n}`, phone: `0311000000${n}`, order_no: `CALL-${n}`, tags: [], deletedAt: null,
+    });
+    const [o1, o2, o3] = [mk(1), mk(2), mk(3)];
+    await Order.collection.insertMany([o1, o2, o3]);
+    const foreign = { ...mk(4), company_id: otherCompanyId };
+    await Order.collection.insertOne(foreign);
+
+    const ok = await call(ctrl.callResult, {
+      orderId: String(o1._id), phone: "923110000001", outcome: "answered", durationSec: 42, note: "Confirmed",
+    }, user, { id: callRule._id });
+    assert.equal(ok.statusCode, 200);
+    assert.equal(ok.body.data.outcome, "answered");
+    const r2 = await call(ctrl.callResult, { orderId: String(o2._id), phone: "923110000002", outcome: "no_answer" }, user, { id: callRule._id });
+    assert.equal(r2.statusCode, 200);
+
+    const stored = await Order.findById(o1._id).lean();
+    assert.equal(stored.last_call_outcome, "answered");
+    assert.ok(stored.last_call_at instanceof Date);
+    assert.equal(stored.call_history.length, 1);
+    assert.equal(stored.call_history[0].durationSec, 42);
+    assert.equal(stored.call_history[0].note, "Confirmed");
+    assert.equal(String(stored.call_history[0].rule_id), callRule._id);
+    assert.equal(String(stored.call_history[0].by), String(user._id));
+
+    const bad = (body, id = callRule._id, as = user) => call(ctrl.callResult, body, as, { id }).then((r) => r.statusCode);
+    assert.equal(await bad({ orderId: String(o3._id), outcome: "maybe" }), 400);
+    assert.equal(await bad({ outcome: "busy" }), 400);
+    assert.equal(await bad({ orderId: String(o3._id), outcome: "busy", durationSec: -1 }), 400);
+    assert.equal(await bad({ orderId: String(o3._id), outcome: "busy" }, msgRule._id), 400, "message rule");
+    assert.equal(await bad({ orderId: String(o3._id), outcome: "busy" }, String(new mongoose.Types.ObjectId())), 404);
+    assert.equal(await bad({ orderId: String(foreign._id), outcome: "busy" }), 404, "other company's order");
+    assert.equal(await bad({ orderId: String(o3._id), outcome: "busy" }, callRule._id, { _id: user._id }), 401);
+
+    const count = async (op) => (await call(ctrl.preview, {
+      source: { type: "store", id: String(storeB) },
+      filters: [{ field: "last_call_outcome", op, value: "answered" }],
+      previewLimit: 0,
+    })).body.data;
+    const notAnswered = await count("is_not");
+    const baseline = (await call(ctrl.preview, { source: { type: "store", id: String(storeB) }, previewLimit: 0 })).body.data.orderCount;
+    assert.equal(notAnswered.orderCount, baseline - 1, "everyone except the answered order, including never-called");
+    assert.equal(notAnswered.steps[1].label, "Last call was not answered");
+    assert.equal((await count("eq")).orderCount, 1);
   });
 });

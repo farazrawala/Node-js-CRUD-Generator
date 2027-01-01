@@ -41,7 +41,12 @@ const modelSchema = new mongoose.Schema(
     },
     filters: { type: [filterSchema], default: [] },
     dedupeByPhone: { type: Boolean, default: true },
+    // "message" sends `template`; "call" places calls (callScript / aiAgent).
+    // Documents saved before this field existed count as "message".
+    action: { type: String, enum: ["message", "call"], default: "message" },
     template: { type: String, default: "", maxlength: 2000 },
+    callScript: { type: String, default: "", maxlength: 4000 },
+    aiAgent: { type: Boolean, default: false },
     minDelay: { type: Number, default: 30, min: 5, max: 3600 },
     maxDelay: { type: Number, default: 60, min: 5, max: 3600 },
     lastCount: { type: Number, default: 0 },
