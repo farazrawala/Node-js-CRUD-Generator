@@ -1106,9 +1106,27 @@ async function touchTrackingSync(orderId, shipmentId) {
   return syncedAt;
 }
 
+async function refreshDarazTrackingIfNeeded(order) {
+  if (!order?._id) return null;
+  const { refreshDarazPosOrderTracking } = require("../../controllers/darazProcess");
+  return refreshDarazPosOrderTracking(order);
+}
+
 async function getTracking(orderId, options = {}) {
   const shipment = await findShipmentForOrder(orderId, options);
-  if (!shipment) throw shipmentNotFound(`order:${orderId}`);
+  if (!shipment) {
+    const order = await mongoose
+      .model("order")
+      .findOne({
+        _id: orderId,
+        deletedAt: null,
+        ...(options.companyId ? { company_id: options.companyId } : {}),
+      })
+      .lean();
+    const daraz = await refreshDarazTrackingIfNeeded(order);
+    if (daraz) return daraz;
+    throw shipmentNotFound(`order:${orderId}`);
+  }
 
   return refreshTrackingForShipment(shipment, options);
 }
@@ -1127,8 +1145,17 @@ async function getTrackingByTrackingNumber(trackingNumber, options = {}) {
     .lean();
 
   if (!shipment) {
-    // Attempt detect provider from company preferred + live API is not possible
-    // without company — require existing shipment row.
+    const order = await mongoose
+      .model("order")
+      .findOne({
+        courier_tracking_number: String(trackingNumber),
+        deletedAt: null,
+        ...(options.companyId ? { company_id: options.companyId } : {}),
+      })
+      .sort({ updatedAt: -1 })
+      .lean();
+    const daraz = await refreshDarazTrackingIfNeeded(order);
+    if (daraz) return daraz;
     throw shipmentNotFound(trackingNumber);
   }
 

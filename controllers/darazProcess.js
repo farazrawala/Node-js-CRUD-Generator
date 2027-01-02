@@ -2467,6 +2467,7 @@ function normalizeDarazOrderItem(item) {
     quantity: qty,
     price,
     order_item_id: item?.order_item_id,
+    status: item?.status || "",
   };
 }
 
@@ -2873,6 +2874,130 @@ function darazStatusKey(status) {
     .replace(/[\s-]+/g, "_");
 }
 
+function isDarazCancelStatus(status) {
+  const key = darazStatusKey(status);
+  return key === "canceled" || key === "cancelled";
+}
+
+function isDarazDeliveredStatus(status) {
+  return darazStatusKey(status) === "delivered";
+}
+
+function darazItemStatusList(remoteOrder) {
+  const fromLines = asArray(remoteOrder?.line_items)
+    .map((item) => item?.status)
+    .filter((status) => String(status || "").trim());
+  if (fromLines.length) return fromLines;
+  return asArray(remoteOrder?.items || remoteOrder?.order_items)
+    .map((item) => item?.status)
+    .filter((status) => String(status || "").trim());
+}
+
+/**
+ * POS status from Daraz, limited to cancelled and delivered.
+ * Packed, shipped, pending, and other Daraz statuses leave POS unchanged.
+ */
+function resolveDarazTerminalPosStatus(remoteOrder) {
+  if (!remoteOrder) return null;
+
+  const orderStatuses = [
+    ...asArray(remoteOrder.statuses),
+    remoteOrder.status,
+  ].filter((status) => String(status || "").trim());
+
+  if (orderStatuses.some(isDarazCancelStatus)) return "cancelled";
+  if (orderStatuses.some(isDarazDeliveredStatus)) return "delivered";
+
+  const itemStatuses = darazItemStatusList(remoteOrder);
+  if (itemStatuses.length && itemStatuses.every(isDarazCancelStatus)) {
+    return "cancelled";
+  }
+  if (itemStatuses.length && itemStatuses.every(isDarazDeliveredStatus)) {
+    return "delivered";
+  }
+
+  const logisticsStatuses = [
+    remoteOrder?.logistics?.item_status,
+    remoteOrder?.logistics?.exact_courier_status,
+    remoteOrder?.logistics?.tracking_status,
+    remoteOrder?.exact_courier_status,
+    remoteOrder?.tracking_status,
+  ];
+  if (logisticsStatuses.some(isDarazCancelStatus)) return "cancelled";
+  if (logisticsStatuses.some(isDarazDeliveredStatus)) return "delivered";
+  return null;
+}
+
+function darazSystemReq(companyId, url) {
+  return {
+    user: { company_id: companyId },
+    params: {},
+    body: {},
+    query: {},
+    headers: {},
+    method: "POST",
+    originalUrl: url,
+    path: url,
+  };
+}
+
+async function applyDarazTerminalPosStatus(existing, remoteOrder, ctx = {}) {
+  const next = resolveDarazTerminalPosStatus(remoteOrder);
+  if (!next || !existing?._id) return false;
+
+  const current = await Order.findById(existing._id)
+    .select(
+      "order_status order_website_status company_id order_no delivered_timestamp",
+    )
+    .lean();
+  if (!current) return false;
+
+  const previous = String(current.order_status || "").trim();
+  const previousWebsite = String(current.order_website_status || "").trim();
+  const patch = {};
+
+  if (previous !== next) {
+    try {
+      const { applyOrderStatusStockTransition } = require("./order");
+      await applyOrderStatusStockTransition({
+        order: { ...current, _id: existing._id },
+        toStatus: next,
+        req: darazSystemReq(
+          current.company_id || ctx.companyId,
+          "/api/process/daraz",
+        ),
+        logUrl: "/api/process/daraz",
+      });
+    } catch (err) {
+      console.warn(
+        `Daraz ${next} stock transition failed for ${current.order_no || existing._id}:`,
+        err?.message || err,
+      );
+    }
+    patch.order_status = next;
+  }
+
+  if (previousWebsite !== next) {
+    patch.order_website_status = next;
+  }
+  if (next === "delivered" && !current.delivered_timestamp) {
+    patch.delivered_timestamp = new Date();
+  }
+  if (!Object.keys(patch).length) return false;
+
+  await Order.updateOne({ _id: existing._id }, { $set: patch });
+  if (patch.order_status) {
+    await recordOrderStatusUpdate({
+      orderId: existing._id,
+      orderStatus: next,
+      companyId: current.company_id || ctx.companyId,
+      userId: ctx.process?.created_by?._id || ctx.process?.created_by,
+      source: "daraz",
+    });
+  }
+  return true;
+}
+
 function isDarazReturnFamilyStatus(status) {
   return [
     "returned",
@@ -3021,6 +3146,97 @@ async function applyDarazLogisticsToPosOrder(orderId, logistics) {
   return true;
 }
 
+function isDarazPosOrder(order, integration) {
+  if (/^daraz:order:/i.test(String(order?.description || ""))) return true;
+  return String(integration?.store_type || "").trim().toLowerCase() === "daraz";
+}
+
+/**
+ * Daraz orders are shipped by Daraz, so they have no POS courier_shipment row.
+ * Refresh tracking from Daraz logistics instead of the courier booking APIs.
+ */
+async function refreshDarazPosOrderTracking(order) {
+  if (!order?._id) return null;
+
+  let integration = order.integration_id;
+  if (!integration || typeof integration !== "object" || !integration.store_type) {
+    const integrationId = integration?._id || integration;
+    integration = integrationId
+      ? await Integration.findById(integrationId).lean()
+      : null;
+  }
+  if (!isDarazPosOrder(order, integration)) return null;
+  if (!integration || String(integration.store_type || "").toLowerCase() !== "daraz") {
+    integration = order.company_id
+      ? await Integration.findOne({
+          company_id: order.company_id,
+          store_type: "daraz",
+          status: "active",
+          deletedAt: null,
+        }).lean()
+      : null;
+  }
+  if (!integration) return null;
+
+  const remoteId = resolveRemoteOrderIdFromPosOrder(order, "daraz");
+  if (!remoteId) return null;
+
+  const { client, error } = buildDarazClient(integration);
+  if (error || !client) {
+    throw new Error(error || "Daraz credentials are missing for this order.");
+  }
+
+  const items = await fetchDarazOrderItems(client, remoteId);
+  const trace = await fetchDarazLogisticTrace(client, remoteId);
+  let remoteOrder = {
+    statuses: [order.order_website_status || order.exact_courier_status || ""],
+    status: order.order_website_status || "",
+    line_items: items,
+  };
+  try {
+    const data = await client.call("/order/get", { order_id: String(remoteId) });
+    remoteOrder = data?.orders?.[0] || data?.order || data || remoteOrder;
+  } catch (err) {
+    console.warn(
+      `Daraz order/get ${remoteId} failed:`,
+      err?.message || err,
+    );
+  }
+  const logistics = buildDarazLogistics(items, trace, remoteOrder);
+  await applyDarazLogisticsToPosOrder(order._id, logistics);
+  await applyDarazTerminalPosStatus(
+    order,
+    { ...remoteOrder, line_items: items, items, logistics },
+    { companyId: order.company_id },
+  );
+
+  const fresh = await Order.findById(order._id)
+    .select(
+      "order_status tracking_status exact_courier_status courier_tracking_number tracking_details tracking_history last_tracking_sync last_tracking_activity_sync",
+    )
+    .lean();
+
+  return {
+    success: true,
+    order_id: String(order._id),
+    tracking_number:
+      logistics.tracking_number ||
+      fresh?.courier_tracking_number ||
+      order.courier_tracking_number ||
+      "",
+    courier: logistics.courier_name || "Daraz",
+    tracking_status: logistics.tracking_status || fresh?.tracking_status || "",
+    exact_courier_status:
+      logistics.exact_courier_status || fresh?.exact_courier_status || "",
+    tracking_details: logistics.tracking_details || fresh?.tracking_details || "",
+    tracking: logistics.tracking_history || fresh?.tracking_history || [],
+    history: logistics.tracking_history || fresh?.tracking_history || [],
+    last_tracking_sync: fresh?.last_tracking_sync || new Date(),
+    last_tracking_activity_sync: fresh?.last_tracking_activity_sync || null,
+    order_status: fresh?.order_status || order.order_status || null,
+  };
+}
+
 async function fetchDarazLogisticTrace(client, orderId) {
   if (!orderId) return null;
   try {
@@ -3117,11 +3333,17 @@ async function importDarazOrderToPos(remoteOrder, ctx) {
       remoteOrder,
       ctx,
     );
+    const statusUpdated = await applyDarazTerminalPosStatus(
+      existing,
+      remoteOrder,
+      ctx,
+    );
     if (
       backfill?.backfilled ||
       logisticsUpdated ||
       extrasUpdated ||
-      rematch?.rematched
+      rematch?.rematched ||
+      statusUpdated
     ) {
       stats.updated = (stats.updated || 0) + 1;
       return;
@@ -3180,15 +3402,19 @@ async function importDarazOrderToPos(remoteOrder, ctx) {
     shipment: Number(remoteOrder?.shipping_total) || 0,
     lines_subtotal: linesSubtotal,
     amount_received: Number(remoteOrder?.total) || 0,
-    order_status: resolveFetchOrderImportStatus({
-      linesSkipped,
-      linesInserted: orderItemsPayload.length,
-      remoteBillableLines,
-      remoteOrder,
-      store: "daraz",
-    }),
+    order_status:
+      resolveDarazTerminalPosStatus(remoteOrder) ||
+      resolveFetchOrderImportStatus({
+        linesSkipped,
+        linesInserted: orderItemsPayload.length,
+        remoteBillableLines,
+        remoteOrder,
+        store: "daraz",
+      }),
     order_type: "website",
-    order_website_status: resolveOrderWebsiteStatus(remoteOrder, "daraz"),
+    order_website_status:
+      resolveDarazTerminalPosStatus(remoteOrder) ||
+      resolveOrderWebsiteStatus(remoteOrder, "daraz"),
     ...darazLogisticsPatch(remoteOrder?.logistics),
     transaction_number: generateTransactionNumber(),
     integration_id: integrationId,
@@ -4925,10 +5151,14 @@ module.exports = {
   buildDarazLogistics,
   readableDarazItemStatus,
   resolveDarazExactStatus,
+  resolveDarazTerminalPosStatus,
+  applyDarazTerminalPosStatus,
   darazInvoiceNumber,
   darazSellerNote,
   darazOrderLineReferenceId,
   resolveMissingDarazOrderLineProduct,
+  refreshDarazPosOrderTracking,
+  isDarazPosOrder,
   decodeDarazDocument,
   buildDarazPickListHtml,
   getDarazOrderDocument,
