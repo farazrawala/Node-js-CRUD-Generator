@@ -13,6 +13,7 @@ const OrderItem = require("../models/order_item");
 const Product = require("../models/product");
 const Category = require("../models/category");
 const Company = require("../models/company");
+const Integration = require("../models/integration");
 const { companyIdOf, userIdOf, fail, handler } = require("../utils/emailMarketingHttp");
 const engine = require("../utils/stampEngine");
 
@@ -428,17 +429,52 @@ async function printPayload(companyId, order, settings, markPrinted) {
   };
 }
 
-async function companyBrand(companyId) {
+function storeWebsite(store) {
+  let raw = String(store?.url || "").trim();
+  if (!raw) return "";
+  const admin = raw.match(/admin\.shopify\.com\/store\/([a-z0-9][a-z0-9-]*)/i);
+  if (admin) return `https://${admin[1].toLowerCase()}.myshopify.com`;
+  raw = raw.replace(/^https?:\/\//i, "").split(/[/?#]/)[0].trim();
+  if (!raw || !raw.includes(".")) {
+    return raw && String(store?.store_type || "").toLowerCase() === "shopify"
+      ? `https://${raw.toLowerCase()}.myshopify.com`
+      : "";
+  }
+  return `https://${raw}`;
+}
+
+async function companyBrand(companyId, integrationId) {
   const company = await Company.findById(companyId, {
     company_name: 1,
     company_logo: 1,
     phone: 1,
     company_phone: 1,
   }).lean();
+  // Prefer the store (integration) the order came from, so the card shows that store's logo/name.
+  let store = null;
+  if (integrationId && mongoose.Types.ObjectId.isValid(String(integrationId))) {
+    store = await Integration.findOne(
+      { _id: integrationId, company_id: companyId },
+      { name: 1, image: 1, phone: 1, url: 1, store_type: 1 }
+    ).lean().catch(() => null);
+  }
+  // Store website for the "Back to store" button: the order's store, else the first store with a URL.
+  let siteStore = store?.url ? store : null;
+  if (!siteStore) {
+    siteStore = await Integration.findOne(
+      {
+        company_id: companyId,
+        url: { $exists: true, $ne: "" },
+        $or: [{ deletedAt: null }, { deletedAt: { $exists: false } }],
+      },
+      { url: 1, store_type: 1 }
+    ).lean().catch(() => null);
+  }
   return {
-    name: company?.company_name || "Shop",
-    logo: company?.company_logo || "",
-    phone: company?.company_phone || company?.phone || "",
+    website: storeWebsite(siteStore),
+    name: store?.name || company?.company_name || "Shop",
+    logo: store?.image || company?.company_logo || "",
+    phone: company?.company_phone || company?.phone || store?.phone || "",
   };
 }
 
@@ -777,7 +813,7 @@ async function publicGet(req, res) {
     const order = await Order.findById(token.order_id);
     if (!order) return fail(res, 404, "Order not found");
     await reverseIfNeeded(token.company_id, token, order, settings);
-    const brand = await companyBrand(token.company_id);
+    const brand = await companyBrand(token.company_id, order.integration_id);
     let card = null;
     if (token.phoneDigits) {
       card = await StampCard.findOne({ company_id: token.company_id, phoneDigits: token.phoneDigits });
@@ -905,7 +941,7 @@ async function publicScan(req, res) {
         shareText: presented?.programs?.[0]
           ? engine.shareText(presented.programs[0].stamps, presented.programs[0].target, settings.programName)
           : "",
-        shop: await companyBrand(token.company_id),
+        shop: await companyBrand(token.company_id, order.integration_id),
         programName: settings.programName,
       },
     });
