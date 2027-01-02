@@ -17,6 +17,7 @@ const {
   parsePosVariationParts,
   migrateDarazImages,
   collectDarazImageUrls,
+  downloadPublicDarazImage,
   darazChartCandidates,
   createDarazListing,
   buildDarazProductUpdateXml,
@@ -319,6 +320,13 @@ describe("darazProcess create payload", () => {
       ],
     );
     assert.deepEqual(hosted, ["https://pk-live.slatic.net/original/keep.jpg"]);
+  });
+
+  it("does not download a localhost image for Daraz", async () => {
+    assert.equal(
+      await downloadPublicDarazImage("http://localhost:8000/uploads/products/a.jpg"),
+      null,
+    );
   });
 
   it("collects full product images and skips thumbnail paths", () => {

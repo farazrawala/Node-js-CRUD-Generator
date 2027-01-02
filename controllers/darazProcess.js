@@ -455,18 +455,38 @@ function isUnreachableDarazSourceUrl(url) {
   );
 }
 
-async function prepareDarazImageUpload(abs) {
+async function prepareDarazImageUpload(source) {
   const sharp = require("sharp");
   const maxBytes = 900 * 1024;
-  let buffer = await sharp(abs)
+  let buffer = await sharp(source)
+    .rotate()
     .resize(800, 800, { fit: "inside", withoutEnlargement: false })
     .jpeg({ quality: 85 })
     .toBuffer();
   if (buffer.length > maxBytes) {
     buffer = await sharp(buffer).jpeg({ quality: 70 }).toBuffer();
   }
-  const filename = `${path.basename(abs, path.extname(abs)) || "product"}.jpg`;
+  const filename =
+    typeof source === "string"
+      ? `${path.basename(source, path.extname(source)) || "product"}.jpg`
+      : "product.jpg";
   return { buffer, filename };
+}
+
+async function downloadPublicDarazImage(url) {
+  const source = String(url || "").trim();
+  if (!/^https?:\/\//i.test(source) || isUnreachableDarazSourceUrl(source)) {
+    return null;
+  }
+  const response = await fetch(source, {
+    headers: { Accept: "image/*", "User-Agent": "Mozilla/5.0" },
+  });
+  if (!response.ok) return null;
+  const type = String(response.headers.get("content-type") || "");
+  if (type && !/^image\//i.test(type)) return null;
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (!bytes.length) return null;
+  return prepareDarazImageUpload(bytes);
 }
 
 async function buildDarazPlaceholderImageBuffer() {
@@ -499,14 +519,16 @@ async function uploadDarazPlaceholderImage(client) {
 async function uploadLocalDarazImage(client, asset) {
   if (!client?.appKey || !client?.appSecret || !client?.accessToken) return "";
   const abs = resolveUploadFileOnDisk(asset);
-  if (!abs) return "";
-  const { buffer, filename } = await prepareDarazImageUpload(abs);
+  const prepared = abs
+    ? await prepareDarazImageUpload(abs)
+    : await downloadPublicDarazImage(asset);
+  if (!prepared) return "";
   const data = await callDarazImageUpload({
     appKey: client.appKey,
     appSecret: client.appSecret,
     accessToken: client.accessToken,
-    fileBuffer: buffer,
-    filename,
+    fileBuffer: prepared.buffer,
+    filename: prepared.filename,
   });
   return darazMigratedImageUrl(data);
 }
@@ -1593,7 +1615,9 @@ async function resolveDarazSyncRootProduct(product, companyId) {
   if (!productId) return { rootProduct: product };
 
   const stored = await Product.findById(productId)
-    .select("product_type product_name daraz_category_id daraz_chart_image parent_product_id category_id")
+    .select(
+      "product_type product_name daraz_category_id daraz_chart_image parent_product_id category_id product_image multi_images images image",
+    )
     .lean();
   let rootProduct = stored ? { ...product, ...stored } : product;
 
@@ -5268,6 +5292,7 @@ module.exports = {
   parsePosVariationParts,
   migrateDarazImages,
   collectDarazImageUrls,
+  downloadPublicDarazImage,
   darazChartCandidates,
   createDarazListing,
   buildDarazProductUpdateXml,
