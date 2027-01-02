@@ -23,19 +23,24 @@ function isThumbnailPath(value) {
   return /_thumb$/i.test(base);
 }
 
-function toAbsolutePath(relativePath) {
-  const normalized = String(relativePath || "")
+function localUploadKey(value) {
+  const raw = String(value || "")
     .trim()
-    .replace(/\\/g, "/");
-  if (!normalized || isRemoteImagePath(normalized)) return null;
+    .replace(/\\/g, "/")
+    .split("?")[0]
+    .split("#")[0];
+  if (!raw) return "";
 
-  if (normalized.startsWith("uploads/")) {
-    return path.join(__dirname, "..", normalized);
-  }
-  if (normalized.startsWith("/uploads/")) {
-    return path.join(__dirname, "..", normalized.replace(/^\//, ""));
-  }
-  return null;
+  const marker = raw.toLowerCase().indexOf("/uploads/");
+  if (marker >= 0) return raw.slice(marker + 1);
+  if (raw.startsWith("uploads/")) return raw;
+  return "";
+}
+
+function toAbsolutePath(relativePath) {
+  const normalized = localUploadKey(relativePath);
+  if (!normalized || normalized.includes("..")) return null;
+  return path.join(__dirname, "..", normalized);
 }
 
 function thumbnailRelativePath(sourceRelativePath) {
@@ -266,8 +271,9 @@ async function deleteLocalUploadFiles(
     .filter(Boolean);
 
   const candidates = new Set();
-  for (const rel of inputs) {
-    if (isRemoteImagePath(rel)) continue;
+  for (const input of inputs) {
+    const rel = localUploadKey(input);
+    if (!rel) continue;
     candidates.add(rel);
     if (alsoDeleteThumbnails && !isThumbnailPath(rel)) {
       const thumb = thumbnailRelativePath(rel);
@@ -307,10 +313,13 @@ async function deleteOrphanedUploadFiles(previousValue, nextValue, options = {})
     (
       Array.isArray(nextValue) ? nextValue : nextValue ? [nextValue] : []
     )
-      .map((p) => String(p || "").trim())
+      .map((p) => localUploadKey(p) || String(p || "").trim())
       .filter(Boolean),
   );
-  const orphans = prev.filter((p) => !next.has(p));
+  const orphans = prev.filter((p) => {
+    const key = localUploadKey(p) || String(p || "").trim();
+    return key && !next.has(key);
+  });
   if (!orphans.length) return [];
   return deleteLocalUploadFiles(orphans, options);
 }
@@ -353,6 +362,7 @@ module.exports = {
   syncProductImageThumbnails,
   thumbnailRelativePath,
   isThumbnailPath,
+  localUploadKey,
   toAbsolutePath,
   companyAllowsOriginalProductImages,
   enforceProductImageOriginalPolicy,

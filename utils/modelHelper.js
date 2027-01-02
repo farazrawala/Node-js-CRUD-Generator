@@ -2079,8 +2079,12 @@ const handleGenericUpdateCore = async (req, controllerName, options = {}) => {
           );
           if (
             existingRecord.product_image_thumbnail_url &&
-            String(existingRecord.product_image || "") !==
-              String(updateData.product_image || "")
+            (require("./productImageThumbnail").localUploadKey(
+              existingRecord.product_image,
+            ) || String(existingRecord.product_image || "")) !==
+              (require("./productImageThumbnail").localUploadKey(
+                updateData.product_image,
+              ) || String(updateData.product_image || ""))
           ) {
             await deleteOrphanedUploadFiles(
               existingRecord.product_image_thumbnail_url,
@@ -2156,7 +2160,10 @@ const handleGenericUpdateCore = async (req, controllerName, options = {}) => {
             } else {
               const prev = String(previousValue || "").trim();
               const next = String(nextValue || "").trim();
-              if (prev && prev !== next) {
+              const { localUploadKey } = require("./productImageThumbnail");
+              const prevKey = localUploadKey(prev) || prev;
+              const nextKey = localUploadKey(next) || next;
+              if (prev && prevKey !== nextKey) {
                 const toDelete = [prev];
                 if (
                   imageField === "product_image" &&
