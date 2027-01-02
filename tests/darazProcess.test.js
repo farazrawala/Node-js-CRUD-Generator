@@ -16,6 +16,7 @@ const {
   buildDarazAttributeXml,
   parsePosVariationParts,
   migrateDarazImages,
+  darazChartCandidates,
   createDarazListing,
   buildDarazProductUpdateXml,
   buildDarazPlaceholderImageBuffer,
@@ -289,6 +290,20 @@ describe("darazProcess create payload", () => {
     assert.match(xml, /<warranty_type>No Warranty<\/warranty_type>/);
     assert.match(xml, /slatic\.net\/original\/a\.jpg/);
     assert.doesNotMatch(xml, /<brand_id>/);
+  });
+
+  it("uploads a saved chart from the stored path before the public URL", () => {
+    const relative = darazChartCandidates("uploads/products/chart.jpg");
+    assert.equal(relative[0], "uploads/products/chart.jpg");
+    assert.equal(relative.length, 2);
+    assert.match(relative[1], /\/uploads\/products\/chart\.jpg$/);
+
+    assert.deepEqual(
+      darazChartCandidates(
+        "http://localhost:8000/uploads/products/chart.jpg",
+      ),
+      ["http://localhost:8000/uploads/products/chart.jpg"],
+    );
   });
 
   it("keeps already-hosted images and skips migrate for localhost URLs", async () => {

@@ -504,6 +504,17 @@ async function uploadLocalDarazImage(client, asset) {
   return darazMigratedImageUrl(data);
 }
 
+function darazChartCandidates(chartSource) {
+  const source = String(chartSource || "").trim();
+  if (!source) return [];
+  const candidates = [source];
+  if (!/^https?:\/\//i.test(source)) {
+    const publicUrl = resolvePublicAssetUrl(source);
+    if (publicUrl && publicUrl !== source) candidates.push(publicUrl);
+  }
+  return candidates;
+}
+
 async function migrateDarazImages(client, urls) {
   const migrated = [];
   for (const url of urls.slice(0, 8)) {
@@ -1983,11 +1994,11 @@ async function createDarazListing({
   let sizeChartUrl = "";
   const chartSource = String(product?.daraz_chart_image || "").trim();
   if (chartSource) {
-    const chartPublic = /^https?:\/\//i.test(chartSource)
-      ? chartSource
-      : resolvePublicAssetUrl(chartSource) || chartSource;
     try {
-      const hosted = await migrateDarazImages(client, [chartPublic]);
+      const hosted = await migrateDarazImages(
+        client,
+        darazChartCandidates(chartSource),
+      );
       sizeChartUrl = hosted[0] || "";
     } catch (err) {
       console.warn("Daraz size chart migrate failed:", err?.message || err);
@@ -1998,7 +2009,9 @@ async function createDarazListing({
   );
   if (sizeChartRequired && !sizeChartUrl) {
     const err = new Error(
-      "Daraz requires a product size chart for this category. Upload a Daraz chart image on the product, then sync again.",
+      chartSource
+        ? "Daraz could not upload the product size chart. Check the Daraz chart image on the product, then sync again."
+        : "Daraz requires a product size chart for this category. Upload a Daraz chart image on the product, then sync again.",
     );
     err.statusCode = 400;
     throw err;
@@ -5214,6 +5227,7 @@ module.exports = {
   buildDarazAttributeXml,
   parsePosVariationParts,
   migrateDarazImages,
+  darazChartCandidates,
   createDarazListing,
   buildDarazProductUpdateXml,
   buildDarazPlaceholderImageBuffer,
