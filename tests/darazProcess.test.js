@@ -419,6 +419,41 @@ describe("darazProcess create payload", () => {
     assert.match(xml, /<short_description_en><!\[CDATA\[<ul><li>Pet toy<\/li><\/ul>\]\]><\/short_description_en>/);
     assert.match(xml, /<Skus>/);
     assert.match(xml, /<Sku>/);
+    assert.match(
+      xml,
+      /<Sku>[\s\S]*<Images>\s*<Image>https:\/\/pk-live\.slatic\.net\/original\/a\.jpg<\/Image>/,
+    );
+  });
+
+  it("puts the parent front image on every variation, including ones with their own photo", () => {
+    const xml = buildDarazProductUpdateXml({
+      itemId: "1986123493",
+      name: "Forest Green",
+      images: [
+        "https://pk-live.slatic.net/original/front.jpg",
+        "https://pk-live.slatic.net/original/gallery.jpg",
+      ],
+      skus: [
+        { sellerSku: "10718651", skuId: "1", images: [] },
+        {
+          sellerSku: "10718652",
+          skuId: "2",
+          images: ["https://pk-live.slatic.net/original/variant.jpg"],
+        },
+      ],
+    });
+    const skuBlocks = xml.match(/<Sku>[\s\S]*?<\/Sku>/g) || [];
+    assert.equal(skuBlocks.length, 2);
+    for (const block of skuBlocks) {
+      assert.match(
+        block,
+        /<Images>\s*<Image>https:\/\/pk-live\.slatic\.net\/original\/front\.jpg<\/Image>/,
+      );
+    }
+    assert.match(
+      skuBlocks[1],
+      /front\.jpg<\/Image>\s*<Image>https:\/\/pk-live\.slatic\.net\/original\/variant\.jpg<\/Image>/,
+    );
   });
 
   it("builds an 800x800 placeholder when the POS product has no image", async () => {

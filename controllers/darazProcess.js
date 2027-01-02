@@ -1225,10 +1225,23 @@ function sellerNameFallback(skus) {
   return sanitizeDarazSellerSku(skus?.[0]?.sellerSku) || "Product";
 }
 
+function darazSkuImageList(skuImages, parentImages = []) {
+  const own = (skuImages || []).filter(Boolean);
+  const parent = (parentImages || []).filter(Boolean);
+  const front = parent[0] || own[0] || "";
+  const merged = [];
+  const add = (url) => {
+    if (url && !merged.includes(url)) merged.push(url);
+  };
+  add(front);
+  (own.length ? own : parent).forEach(add);
+  return merged;
+}
+
 function buildDarazSkuXml(sku, extraSkuXml = "", images = []) {
   const price = Number(sku.price);
   const quantity = Number(sku.quantity);
-  const skuImages = sku.images?.length ? sku.images : images;
+  const skuImages = darazSkuImageList(sku.images, images);
   const imageXml = (skuImages || [])
     .map((url) => `            <Image>${xmlEscape(url)}</Image>`)
     .join("\n");
@@ -1310,7 +1323,7 @@ function normalizeDarazUpdateSkus(skus = [], fallbackImages = []) {
         quantity: String(
           Number.isFinite(quantity) && quantity >= 0 ? quantity : 1,
         ),
-        images: (sku.images || fallbackImages || []).filter(Boolean),
+        images: darazSkuImageList(sku.images, fallbackImages),
       };
     })
     .filter(Boolean);
