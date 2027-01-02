@@ -475,6 +475,8 @@ async function companyBrand(companyId, integrationId) {
     name: store?.name || company?.company_name || "Shop",
     logo: store?.image || company?.company_logo || "",
     phone: company?.company_phone || company?.phone || store?.phone || "",
+    // Floating WhatsApp button: the order's store number first, company number as fallback.
+    whatsapp: store?.phone || company?.company_phone || company?.phone || "",
   };
 }
 
