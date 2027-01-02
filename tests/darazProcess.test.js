@@ -30,6 +30,8 @@ const {
   darazInvoiceNumber,
   darazSellerNote,
   decodeDarazDocument,
+  decodeDarazAwb,
+  darazPackageIds,
   buildDarazPickListHtml,
 } = require("../controllers/darazProcess");
 
@@ -855,5 +857,26 @@ describe("darazProcess seller documents", () => {
     assert.match(pickList, /Shirt/);
     assert.match(pickList, /SH-1/);
     assert.match(pickList, />2</);
+  });
+
+  it("keeps a PDF AWB and its Seller Center URL", () => {
+    const pdf = Buffer.from("%PDF-1.4 awb");
+    const decoded = decodeDarazAwb({
+      result: {
+        success: true,
+        data: {
+          file: pdf.toString("base64"),
+          pdf_url: "https://sellercenter.daraz.pk/oss/proxy/awb.pdf",
+          doc_type: "PDF",
+        },
+      },
+    });
+    assert.equal(decoded.mime_type, "application/pdf");
+    assert.equal(decoded.pdf_url, "https://sellercenter.daraz.pk/oss/proxy/awb.pdf");
+    assert.equal(decoded.file, pdf.toString("base64"));
+    assert.deepEqual(
+      darazPackageIds([{ package_id: "FP1" }, { package_id: "FP1" }, { package_id: "FP2" }]),
+      ["FP1", "FP2"],
+    );
   });
 });

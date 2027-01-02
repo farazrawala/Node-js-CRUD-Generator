@@ -4849,11 +4849,64 @@ function decodeDarazDocument(data, fallbackType) {
   if (!file) {
     throw new Error("Daraz did not return a printable document.");
   }
+  const bytes = Buffer.from(file, "base64");
+  const mime = String(doc.mime_type || "text/html").trim() || "text/html";
+  if (/pdf/i.test(mime) || bytes.slice(0, 4).toString() === "%PDF") {
+    return {
+      document_type: String(doc.document_type || fallbackType || "").trim(),
+      mime_type: "application/pdf",
+      file,
+    };
+  }
   return {
     document_type: String(doc.document_type || fallbackType || "").trim(),
-    mime_type: String(doc.mime_type || "text/html").trim() || "text/html",
-    html: Buffer.from(file, "base64").toString("utf8"),
+    mime_type: mime,
+    html: bytes.toString("utf8"),
   };
+}
+
+/** PrintAWB (`/order/package/document/get`) returns a PDF URL and/or base64 file. */
+function decodeDarazAwb(data) {
+  const result = data?.result && typeof data.result === "object" ? data.result : data || {};
+  if (result.success === false || result.success === "false") {
+    throw new Error(
+      String(result.error_msg || result.errorMsg || "Daraz could not print the AWB.").trim(),
+    );
+  }
+  const body = result.data && typeof result.data === "object" ? result.data : result;
+  const file = String(body.file || "");
+  const pdfUrl = String(body.pdf_url || body.pdfUrl || "").trim();
+  if (!file && !pdfUrl) {
+    throw new Error("Daraz did not return an AWB.");
+  }
+  const bytes = file ? Buffer.from(file, "base64") : null;
+  const text = bytes ? bytes.toString("utf8") : "";
+  const isPdf = bytes && bytes.slice(0, 4).toString() === "%PDF";
+  const embeddedUrl = text.match(/\bsrc=["']([^"']+)["']/i)?.[1] || "";
+  const url = pdfUrl || (/^https?:\/\//i.test(embeddedUrl) ? embeddedUrl : "");
+  if (isPdf || /pdf/i.test(String(body.doc_type || "")) || url) {
+    return {
+      document_type: "shippingLabel",
+      mime_type: "application/pdf",
+      file: isPdf ? file : "",
+      pdf_url: url,
+    };
+  }
+  return {
+    document_type: "shippingLabel",
+    mime_type: "text/html",
+    html: text,
+  };
+}
+
+function darazPackageIds(items) {
+  return [
+    ...new Set(
+      asArray(items)
+        .map((item) => String(item?.package_id || item?.packageId || "").trim())
+        .filter(Boolean),
+    ),
+  ].slice(0, 20);
 }
 
 function buildDarazPickListHtml(order, items) {
@@ -4960,6 +5013,26 @@ async function fetchDarazPrintableDocument(client, docType, orderItemIds) {
   return decodeDarazDocument(data, docType);
 }
 
+/** Official Seller Center AWB (PDF). Falls back to the older shipping-label HTML. */
+async function fetchDarazAwbDocument(client, items, orderItemIds) {
+  const packageIds = darazPackageIds(items);
+  if (packageIds.length) {
+    try {
+      const data = await client.call("/order/package/document/get", {
+        getDocumentReq: JSON.stringify({
+          doc_type: "PDF",
+          print_item_list: false,
+          packages: packageIds.map((package_id) => ({ package_id })),
+        }),
+      });
+      return decodeDarazAwb(data);
+    } catch (err) {
+      console.warn("Daraz AWB PDF unavailable:", err?.message || err);
+    }
+  }
+  return fetchDarazPrintableDocument(client, "shippingLabel", orderItemIds);
+}
+
 async function getDarazOrderDocument(req, res) {
   try {
     const { order, integration, remoteId } = await loadDarazOrderContext(req);
@@ -4981,7 +5054,7 @@ async function getDarazOrderDocument(req, res) {
     if (!docKey) {
       return res.status(400).json({
         success: false,
-        message: "doc_type must be invoice, picklist, manifest, or all.",
+        message: "doc_type must be invoice, picklist, manifest, shippingLabel, or all.",
       });
     }
 
@@ -5011,14 +5084,17 @@ async function getDarazOrderDocument(req, res) {
       };
 
       if (docKey === "picklist") return [await pickList()];
-      if (docKey === "invoice" || docKey === "shippingLabel" || docKey === "carrierManifest") {
+      if (docKey === "shippingLabel") {
+        return [await fetchDarazAwbDocument(client, items, orderItemIds)];
+      }
+      if (docKey === "invoice" || docKey === "carrierManifest") {
         return [await fetchDarazPrintableDocument(client, docKey, orderItemIds)];
       }
 
       const printed = [];
-      for (const type of ["invoice", "shippingLabel", "carrierManifest"]) {
-        printed.push(await fetchDarazPrintableDocument(client, type, orderItemIds));
-      }
+      printed.push(await fetchDarazPrintableDocument(client, "invoice", orderItemIds));
+      printed.push(await fetchDarazAwbDocument(client, items, orderItemIds));
+      printed.push(await fetchDarazPrintableDocument(client, "carrierManifest", orderItemIds));
       printed.push(await pickList());
       return printed;
     });
@@ -5160,6 +5236,8 @@ module.exports = {
   refreshDarazPosOrderTracking,
   isDarazPosOrder,
   decodeDarazDocument,
+  decodeDarazAwb,
+  darazPackageIds,
   buildDarazPickListHtml,
   getDarazOrderDocument,
   getDarazSellerNote,
