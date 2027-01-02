@@ -76,6 +76,11 @@ describe("ORDER_TAG_VALUES", () => {
     const OrderModel = require("../models/order");
     assert.ok(OrderModel.ORDER_TAG_VALUES.includes("not_answering"));
   });
+
+  it("allows confirmed_by_whatsapp_ai", () => {
+    const OrderModel = require("../models/order");
+    assert.ok(OrderModel.ORDER_TAG_VALUES.includes("confirmed_by_whatsapp_ai"));
+  });
 });
 
 describe("dropIncompleteAddressWhenConfirmedByCall", () => {
@@ -136,6 +141,32 @@ describe("order_update_tags", () => {
 
     const saved = await Order.findById(order._id).lean();
     assert.deepEqual(saved.tags, ["stock_awaiting", "confirmed_by_call"]);
+  });
+
+  it("saves the confirmed_by_whatsapp_ai tag", async (t) => {
+    if (!available) return t.skip("no local MongoDB");
+
+    const order = await Order.create({
+      company_id: companyId,
+      status: "active",
+      tags: ["stock_awaiting"],
+    });
+
+    const result = await call(orderUpdateTags, {
+      params: { id: String(order._id) },
+      body: {
+        tags: ["stock_awaiting", "confirmed_by_whatsapp_ai"],
+      },
+    });
+
+    assert.equal(result.code, 200, JSON.stringify(result.body));
+    assert.deepEqual(result.body.data.tags, [
+      "stock_awaiting",
+      "confirmed_by_whatsapp_ai",
+    ]);
+
+    const saved = await Order.findById(order._id).lean();
+    assert.deepEqual(saved.tags, ["stock_awaiting", "confirmed_by_whatsapp_ai"]);
   });
 
   it("saves the not_answering tag", async (t) => {

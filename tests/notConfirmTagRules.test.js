@@ -41,7 +41,7 @@ describe("not confirmed list filter", () => {
       not_confirmed_by_call: "1",
     });
     assert.deepEqual(filter.tags, {
-      $nin: ["confirmed_by_call", "confirmed_by_whatsapp", "not_answering"],
+      $nin: ["confirmed_by_call", "confirmed_by_whatsapp", "confirmed_by_whatsapp_ai", "not_answering"],
     });
     assert.equal(String(filter.order_status), String(/^pending$/i));
     assert.ok(

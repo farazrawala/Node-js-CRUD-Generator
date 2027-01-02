@@ -13,6 +13,7 @@ function dropIncompleteAddressWhenConfirmedByCall(tags) {
 const TRACKING_CONFIRMATION_TAGS = [
   "confirmed_by_call",
   "confirmed_by_whatsapp",
+  "confirmed_by_whatsapp_ai",
 ];
 
 /**

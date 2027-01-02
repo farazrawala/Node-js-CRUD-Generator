@@ -185,6 +185,7 @@ const {
   order_confirm_by_sms,
   order_confirm_by_email,
   order_confirm_by_whatsapp,
+  order_whatsapp_call_note,
   order_update_address,
   order_record_label_print,
   order_reset_no_label_print,
@@ -1253,6 +1254,7 @@ router.patch("/order/confirm-by-email/:id", order_confirm_by_email);
 router.post("/order/confirm-by-email/:id", order_confirm_by_email);
 router.patch("/order/confirm-by-whatsapp/:id", order_confirm_by_whatsapp);
 router.post("/order/confirm-by-whatsapp/:id", order_confirm_by_whatsapp);
+router.post("/order/whatsapp-call-note/:id", order_whatsapp_call_note);
 router.post("/order/record-label-print/:id", order_record_label_print);
 router.post("/order/reset-no-label-print", order_reset_no_label_print);
 router.patch("/order/update-address/:id", order_update_address);

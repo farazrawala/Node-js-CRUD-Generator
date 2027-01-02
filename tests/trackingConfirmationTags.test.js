@@ -19,6 +19,6 @@ test("removes confirmed_by_call and confirmed_by_whatsapp when tracking_history 
       { status: "Booked" },
       { status: "Picked" },
     ]),
-    ["confirmed_by_call", "confirmed_by_whatsapp"],
+    ["confirmed_by_call", "confirmed_by_whatsapp", "confirmed_by_whatsapp_ai"],
   );
 });

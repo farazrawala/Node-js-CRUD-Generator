@@ -3130,7 +3130,7 @@ function buildPaymentNotReceivedFilter(query = {}) {
 
 /**
  * `?not_confirmed_by_call=1`: pending orders without `confirmed_by_call`,
- * `confirmed_by_whatsapp`, `incomplete_address` or `not_answering`, leaving out
+ * `confirmed_by_whatsapp`, `confirmed_by_whatsapp_ai`, `incomplete_address` or `not_answering`, leaving out
  * bank-transfer orders until they have `payment_received`, and orders that
  * already have a courier tracking number.
  * Saved notconfirm_tag_conditions order-number ranges also limit the list.
@@ -3141,7 +3141,7 @@ async function buildNotConfirmedByCallFilter(query = {}, companyId) {
   );
   if (!on) return {};
   const notConfirmedTags = {
-    $nin: ["confirmed_by_call", "confirmed_by_whatsapp", "not_answering"],
+    $nin: ["confirmed_by_call", "confirmed_by_whatsapp", "confirmed_by_whatsapp_ai", "not_answering"],
   };
   const filter = {
     tags: notConfirmedTags,
@@ -3225,7 +3225,7 @@ function buildOrderTagsFilter(query = {}) {
   ];
   if (!tags.length) return {};
   if (tags.includes("incomplete_address")) {
-    // Fixed rule: tagged pending orders, excluding confirmed_by_call / confirmed_by_whatsapp / not_answering.
+    // Fixed rule: tagged pending orders, excluding confirmed_by_call / confirmed_by_whatsapp / confirmed_by_whatsapp_ai / not_answering.
     return {
       $and: [
         {
@@ -3233,7 +3233,7 @@ function buildOrderTagsFilter(query = {}) {
           order_status: /^pending$/i,
           tags: {
             $in: tags,
-            $nin: ["confirmed_by_call", "confirmed_by_whatsapp", "not_answering"],
+            $nin: ["confirmed_by_call", "confirmed_by_whatsapp", "confirmed_by_whatsapp_ai", "not_answering"],
           },
         },
         {
@@ -3247,7 +3247,7 @@ function buildOrderTagsFilter(query = {}) {
       ],
     };
   }
-  const confirmationTags = ["confirmed_by_email", "confirmed_by_sms", "confirmed_by_whatsapp", "confirmed_by_call"];
+  const confirmationTags = ["confirmed_by_email", "confirmed_by_sms", "confirmed_by_whatsapp", "confirmed_by_whatsapp_ai", "confirmed_by_call"];
   if (confirmationTags.every((t) => tags.includes(t))) {
     // OMS Confirmed tile: confirmed pending orders not yet given a courier tracking number.
     return {
@@ -9593,6 +9593,123 @@ async function order_confirm_by_whatsapp(req, res) {
   return order_confirm_by_channel(req, res, "whatsapp");
 }
 
+const WHATSAPP_CALL_OUTCOMES = {
+  confirmed: "Confirmed",
+  cancelled: "Cancelled",
+  change_requested: "Wants a change",
+  call_back_later: "Call back later",
+  wrong_number: "Wrong number",
+  unclear: "Unclear",
+  no_result: "No result",
+  no_answer: "No answer",
+};
+const WHATSAPP_CALL_TRANSCRIPT_MAX = 20000;
+
+/**
+ * POST /api/order/whatsapp-call-note/:id
+ * Result of a WhatsApp AI call from the Chrome extension. Tags are not touched
+ * (the extension adds confirmed_by_whatsapp_ai via update-tags on confirm).
+ * Body: { note (required), outcome?, transcript? }
+ *   note       → order note (Timeline, type "notes")
+ *   transcript → full conversation as an Activity entry (type "activity")
+ */
+async function order_whatsapp_call_note(req, res) {
+  try {
+    const orderId = String(req.params?.id || "").trim();
+    if (!orderId || !mongoose.Types.ObjectId.isValid(orderId)) {
+      return res.status(400).json({
+        success: false,
+        status: 400,
+        error: "Invalid id",
+        details: "id must be a valid order ObjectId",
+        type: "invalid_id",
+      });
+    }
+    const note = String(req.body?.note || "").trim();
+    if (!note) {
+      return res.status(400).json({
+        success: false,
+        status: 400,
+        error: "note is required",
+        type: "validation",
+      });
+    }
+    const companyId = coalesceObjectId(req.user?.company_id);
+    if (!companyId || !mongoose.Types.ObjectId.isValid(String(companyId))) {
+      return res.status(400).json({
+        success: false,
+        status: 400,
+        error: "company_id is required",
+        details: "Authenticated user must have company_id",
+        type: "validation",
+      });
+    }
+    const order = await Order.findOne({
+      _id: orderId,
+      company_id: companyId,
+      status: "active",
+      deletedAt: null,
+    })
+      .select("_id order_no")
+      .lean();
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        status: 404,
+        error: "Record not found",
+        details: `order with id "${orderId}" not found`,
+        type: "not_found",
+      });
+    }
+
+    const actorUserId = coalesceObjectId(req.user?._id);
+    const base = {
+      order_id: order._id,
+      company_id: companyId,
+      status: "active",
+      deletedAt: null,
+      ...(actorUserId ? { created_by: actorUserId, updated_by: actorUserId } : {}),
+    };
+    const noteRow = await OrderNotes.create({ ...base, type: "notes", note });
+
+    let activityRow = null;
+    const transcript = String(req.body?.transcript || "")
+      .trim()
+      .slice(0, WHATSAPP_CALL_TRANSCRIPT_MAX);
+    if (transcript) {
+      const outcomeKey = String(req.body?.outcome || "").trim();
+      const outcome = WHATSAPP_CALL_OUTCOMES[outcomeKey] || "Call";
+      activityRow = await OrderNotes.create({
+        ...base,
+        type: "activity",
+        note: `WhatsApp AI call — ${outcome}${order.order_no ? ` (${order.order_no})` : ""}\n\n${transcript}`,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      status: 200,
+      message: activityRow ? "Call note and conversation saved" : "Call note saved",
+      data: {
+        note: { _id: noteRow._id, note: noteRow.note, type: noteRow.type, createdAt: noteRow.createdAt },
+        activity:
+          activityRow ?
+            { _id: activityRow._id, note: activityRow.note, type: activityRow.type, createdAt: activityRow.createdAt }
+          : null,
+      },
+    });
+  } catch (error) {
+    console.error("[order_whatsapp_call_note] failed:", error);
+    return res.status(500).json({
+      success: false,
+      status: 500,
+      error: "Failed to save call note",
+      details: error?.message,
+      type: "server_error",
+    });
+  }
+}
+
 /**
  * POST /api/order/validate-address
  * Body (any one):
@@ -12170,6 +12287,7 @@ module.exports = {
   order_confirm_by_sms,
   order_confirm_by_email,
   order_confirm_by_whatsapp,
+  order_whatsapp_call_note,
   order_update_address,
   order_record_label_print,
   order_reset_no_label_print,
