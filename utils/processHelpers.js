@@ -1300,9 +1300,10 @@ async function resolvePosProductForRemoteLine({
     }
   }
 
-  // Shopify lines are identified by product + variant id. SKU is not unique
-  // across colors on some stores, so it must not choose the POS product.
-  if (sku && storeKey !== "shopify") {
+  // Shopify and Daraz lines are identified by store product/variant ids.
+  // SKU is not unique across colors on some stores, so it must not choose
+  // the POS product.
+  if (sku && storeKey !== "shopify" && storeKey !== "daraz") {
     const trimmedSku = String(sku).trim();
     const bySku = await findExistingProductBySku(trimmedSku, company_id);
     if (bySku) {

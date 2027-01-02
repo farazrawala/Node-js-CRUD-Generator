@@ -112,6 +112,7 @@ sync
 sync_category
 sync_courier
 sync_product
+sync_product_mapping
 test
 tracking
 transaction

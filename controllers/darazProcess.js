@@ -50,6 +50,7 @@ const {
   resolveIntegrationOrderId,
   buildPosOrderLineItemsFromRemote,
   backfillPosOrderLinesIfEmpty,
+  resolvePosProductForRemoteLine,
   resolveFetchOrderImportStatus,
   mapDarazOrderStatus,
   resolveOrderWebsiteStatus,
@@ -90,6 +91,8 @@ const {
   darazResultData,
 } = require("../utils/darazTokenRefresh");
 const path = require("path");
+const { invalidateModuleListCaches } = require("../utils/redisCache");
+const { pairPosLinesToRemoteLines } = require("../utils/shopifyOrderLineRematch");
 
 function toPlainIntegration(integration) {
   if (!integration) return null;
@@ -2467,6 +2470,338 @@ function normalizeDarazOrderItem(item) {
   };
 }
 
+/** Products the order import creates wait in POS until someone activates them. */
+const ORDER_IMPORT_PRODUCT_STATUS = "inactive";
+
+/** Daraz ids on an order line: `itemId:skuId`, or whichever id is present. */
+function darazOrderLineReferenceId(line) {
+  const itemId = String(line?.product_id ?? "").trim();
+  const skuId = String(line?.sku_id ?? "").trim();
+  if (itemId && skuId) return `${itemId}:${skuId}`;
+  if (skuId) return skuId;
+  if (itemId) return itemId;
+  return "";
+}
+
+function isPosVariableProduct(product) {
+  return String(product?.product_type || "").trim().toLowerCase() === "variable";
+}
+
+async function findDarazOrderLineProductByReference(line, ctx) {
+  const integrationId = resolveIntegrationId(ctx?.process);
+  const companyId = ctx?.companyId;
+  const itemId = String(line?.product_id ?? "").trim();
+  const skuId = String(line?.sku_id ?? "").trim();
+  if (itemId && skuId) {
+    const byComposite = await findPosProductBySyncReference(
+      integrationId,
+      companyId,
+      `${itemId}:${skuId}`,
+    );
+    if (byComposite) return byComposite;
+  }
+  if (skuId) {
+    const bySkuId = await findPosProductBySyncReference(
+      integrationId,
+      companyId,
+      skuId,
+    );
+    if (bySkuId) return bySkuId;
+  }
+  if (itemId) {
+    const byItem = await findPosProductBySyncReference(
+      integrationId,
+      companyId,
+      itemId,
+    );
+    if (byItem) return byItem;
+  }
+  return null;
+}
+
+async function ensureDarazOrderLineMapping(product, line, ctx) {
+  if (!product?._id || !ctx?.process) return;
+  const referenceId = darazOrderLineReferenceId(line);
+  if (!referenceId) return;
+  const mapped = await SyncProduct.findOne({
+    product_id: product._id,
+    integration_id: resolveIntegrationId(ctx.process),
+    company_id: ctx.companyId,
+    deletedAt: null,
+  }).lean();
+  if (mapped) return;
+  await recordProductSyncMapping(
+    ctx.process,
+    ctx.companyId,
+    product._id,
+    referenceId,
+    ctx.stats,
+  );
+}
+
+async function createDarazOrderImportProduct({
+  name,
+  sku,
+  price,
+  parentProductId,
+  productType,
+  referenceId,
+  ctx,
+}) {
+  const trimmedName = String(name || "").trim();
+  if (!trimmedName || !ctx?.process) return null;
+
+  const existing = referenceId
+    ? await findPosProductBySyncReference(
+        resolveIntegrationId(ctx.process),
+        ctx.companyId,
+        referenceId,
+      )
+    : null;
+  if (existing?._id) return existing;
+
+  const created = await Product.create({
+    product_name: trimmedName,
+    product_price: Number(price) || 0,
+    product_type: productType || "Single",
+    sku: String(sku || "").trim(),
+    product_code: String(sku || "").trim(),
+    parent_product_id: parentProductId || null,
+    unit: "Piece",
+    company_id: ctx.companyId,
+    status: ORDER_IMPORT_PRODUCT_STATUS,
+    created_by: coalesceObjectId(
+      ctx.process.created_by?._id || ctx.process.created_by,
+    ),
+  });
+  if (referenceId) {
+    await recordProductSyncMapping(
+      ctx.process,
+      ctx.companyId,
+      created._id,
+      referenceId,
+      ctx.stats,
+    );
+  }
+  if (ctx.stats) {
+    ctx.stats.products_created = (ctx.stats.products_created || 0) + 1;
+  }
+  await invalidateModuleListCaches(ctx.companyId, "product");
+  return created.toObject ? created.toObject() : created;
+}
+
+function pickDarazSkuRow(detail, line) {
+  const skus = darazSkus(detail);
+  const skuId = String(line?.sku_id ?? "").trim();
+  const sellerSku = String(line?.sku ?? "").trim();
+  if (skuId) {
+    const byId = skus.find(
+      (row) => String(row?.SkuId || row?.sku_id || "").trim() === skuId,
+    );
+    if (byId) return byId;
+  }
+  if (sellerSku) {
+    const bySeller = skus.find(
+      (row) => darazSellerSku(row) === sellerSku,
+    );
+    if (bySeller) return bySeller;
+  }
+  return skus.length === 1 ? skus[0] : null;
+}
+
+async function importDarazOrderLineProduct(line, ctx) {
+  if (!ctx?.process) return null;
+  const itemId = String(line?.product_id ?? "").trim();
+  const skuId = String(line?.sku_id ?? "").trim();
+  const lineName = String(line?.name || "").trim();
+  const lineSku = String(line?.sku || "").trim();
+  const linePrice = Number(line?.price) || 0;
+  const lineReferenceId = darazOrderLineReferenceId(line);
+
+  const already = await findDarazOrderLineProductByReference(line, ctx);
+  if (already?._id && !isPosVariableProduct(already)) {
+    return already;
+  }
+
+  let detail = null;
+  if (itemId && ctx.client) {
+    detail = await fetchDarazProductDetail(ctx.client, itemId, null);
+  }
+
+  const detailName = darazProductName(detail) || lineName;
+  const skuRow = detail ? pickDarazSkuRow(detail, line) : null;
+  const skus = detail ? darazSkus(detail) : [];
+
+  if (detail && skus.length > 1 && skuRow) {
+    let parent = itemId
+      ? await findPosProductBySyncReference(
+          resolveIntegrationId(ctx.process),
+          ctx.companyId,
+          itemId,
+        )
+      : already;
+    if (!parent?._id) {
+      parent = await createDarazOrderImportProduct({
+        name: detailName,
+        sku: darazSellerSku(skus[0]) || (itemId ? `daraz-${itemId}` : lineSku),
+        price: darazSkuPrice(skuRow) || linePrice,
+        productType: "Variable",
+        referenceId: itemId,
+        ctx,
+      });
+    } else if (!isPosVariableProduct(parent)) {
+      await Product.updateOne(
+        { _id: parent._id },
+        { $set: { product_type: "Variable" } },
+      );
+    }
+
+    const variationSkuId = String(skuRow?.SkuId || skuRow?.sku_id || skuId).trim();
+    const variationName = [detailName, skuRow?.color || skuRow?.size || lineName]
+      .filter(Boolean)
+      .join(" / ");
+    return createDarazOrderImportProduct({
+      name: variationName || lineName || detailName,
+      sku:
+        darazSellerSku(skuRow) ||
+        lineSku ||
+        (variationSkuId ? `daraz-${itemId}-${variationSkuId}` : ""),
+      price: darazSkuPrice(skuRow) || linePrice,
+      parentProductId: parent?._id || null,
+      productType: "Single",
+      referenceId: variationSkuId && itemId ? `${itemId}:${variationSkuId}` : lineReferenceId,
+      ctx,
+    });
+  }
+
+  const createdName = detailName || lineName || lineSku || (itemId ? `Daraz item ${itemId}` : "");
+  if (!createdName) return null;
+  console.warn(
+    `[fetch_order] Daraz product is not linked for line "${createdName}" (item_id ${itemId || "none"}, sku_id ${skuId || "none"}); adding it to POS${lineReferenceId ? ` linked as ${lineReferenceId}` : " without a store link"}`,
+  );
+  return createDarazOrderImportProduct({
+    name: createdName,
+    sku: (skuRow && darazSellerSku(skuRow)) || lineSku,
+    price: (skuRow && darazSkuPrice(skuRow)) || linePrice,
+    productType: "Single",
+    referenceId: lineReferenceId || itemId,
+    ctx,
+  });
+}
+
+/**
+ * Order line hook: add what POS is missing. Match by Daraz item/sku id only.
+ * A failure here only skips the line, as before.
+ */
+async function resolveMissingDarazOrderLineProduct(line, resolvedProduct, ctx) {
+  if (resolvedProduct && !isPosVariableProduct(resolvedProduct)) {
+    await ensureDarazOrderLineMapping(resolvedProduct, line, ctx);
+    return null;
+  }
+  try {
+    const created = await importDarazOrderLineProduct(line, ctx);
+    if (created?._id && !isPosVariableProduct(created)) {
+      await ensureDarazOrderLineMapping(created, line, ctx);
+    }
+    return created;
+  } catch (error) {
+    console.warn(
+      `[fetch_order] Could not add POS product for Daraz line ${line?.order_item_id || ""} (${line?.name}):`,
+      error?.message || error,
+    );
+    return null;
+  }
+}
+
+async function resolveDarazOrderLinePosProduct(line, ctx) {
+  let product = await resolvePosProductForRemoteLine({
+    integrationId: resolveIntegrationId(ctx?.process),
+    companyId: ctx?.companyId,
+    remoteProductId: line?.product_id,
+    remoteVariantId: line?.sku_id,
+    sku: line?.sku,
+    name: line?.name,
+    store: "daraz",
+  });
+  if (typeof ctx?.resolveMissingLineProduct === "function") {
+    const replacement = await ctx.resolveMissingLineProduct(line, product);
+    if (replacement?._id) product = replacement;
+  }
+  if (!product?._id || isPosVariableProduct(product)) {
+    return null;
+  }
+  return product;
+}
+
+async function rematchExistingDarazOrderLines(existing, remoteOrder, ctx) {
+  if (!existing?._id) {
+    return { rematched: 0 };
+  }
+
+  const posLines = await OrderItem.find({
+    order_id: existing._id,
+    status: "active",
+    deletedAt: null,
+  }).lean();
+  if (!posLines.length) {
+    return { rematched: 0 };
+  }
+
+  const remoteLines = (
+    Array.isArray(remoteOrder?.line_items) ? remoteOrder.line_items : []
+  ).filter((line) => Number(line?.quantity) > 0);
+
+  const resolvedRemote = [];
+  for (const line of remoteLines) {
+    const product = await resolveDarazOrderLinePosProduct(line, ctx);
+    resolvedRemote.push({
+      line,
+      product,
+      name: String(line?.name || "").trim(),
+      qty: Number(line?.quantity) || 0,
+      price: Number(line?.price) || 0,
+    });
+  }
+
+  const pairs = pairPosLinesToRemoteLines(posLines, resolvedRemote);
+  let rematched = 0;
+  for (const pair of pairs) {
+    const product = pair.remote?.product;
+    if (!product?._id) continue;
+    const nextName = String(
+      pair.remote?.name || product.product_name || pair.pos?.name || "Item",
+    ).trim();
+    const sameProduct = String(pair.pos?.product_id) === String(product._id);
+    const sameName = String(pair.pos?.name || "").trim() === nextName;
+    if (sameProduct && sameName) continue;
+
+    await OrderItem.updateOne(
+      { _id: pair.pos._id },
+      {
+        $set: {
+          product_id: product._id,
+          name: nextName,
+          origin_company_id:
+            coalesceObjectId(product.fetch_from_company_id) ||
+            pair.pos.origin_company_id ||
+            ctx.companyId,
+        },
+      },
+    );
+    rematched += 1;
+  }
+
+  if (rematched > 0) {
+    await invalidateModuleListCaches(ctx.companyId, "order");
+    await invalidateModuleListCaches(ctx.companyId, "order_item");
+    if (ctx.stats) {
+      ctx.stats.lines_rematched = (ctx.stats.lines_rematched || 0) + rematched;
+    }
+  }
+
+  return { rematched };
+}
+
 function normalizeDarazOrder(order, items = [], logistics = null) {
   const shipping = order?.address_shipping || {};
   const billing = order?.address_billing || shipping;
@@ -2725,6 +3060,15 @@ async function fetchDarazProductDetail(client, itemId, fallback) {
 }
 
 async function importDarazOrderToPos(remoteOrder, ctx) {
+  const allowRemoteProductCreate = ctx?.allowRemoteProductCreate !== false;
+  ctx = {
+    ...ctx,
+    resolveMissingLineProduct:
+      allowRemoteProductCreate ?
+        (line, product) =>
+          resolveMissingDarazOrderLineProduct(line, product, ctx)
+      : async () => null,
+  };
   const { companyId, process, stats, req } = ctx;
   const logCtx = { req, process, companyId };
   const integrationId = resolveIntegrationId(process);
@@ -2768,7 +3112,17 @@ async function importDarazOrderToPos(remoteOrder, ctx) {
       "daraz",
       ctx,
     );
-    if (backfill?.backfilled || logisticsUpdated || extrasUpdated) {
+    const rematch = await rematchExistingDarazOrderLines(
+      existing,
+      remoteOrder,
+      ctx,
+    );
+    if (
+      backfill?.backfilled ||
+      logisticsUpdated ||
+      extrasUpdated ||
+      rematch?.rematched
+    ) {
       stats.updated = (stats.updated || 0) + 1;
       return;
     }
@@ -3826,7 +4180,7 @@ async function fetch_order(req, res, process) {
     });
     const remoteOrders = await hydrateDarazOrders(client, orders);
     const stats = createFetchOrderStats();
-    const importCtx = { companyId, process, stats, req };
+    const importCtx = { companyId, process, stats, req, client };
 
     for (const remote of remoteOrders) {
       try {
@@ -3913,7 +4267,7 @@ async function fetch_latest_order(req, res, process) {
     });
     const remoteOrders = await hydrateDarazOrders(client, orders);
     const stats = createFetchOrderStats();
-    const importCtx = { companyId, process, stats, req };
+    const importCtx = { companyId, process, stats, req, client };
 
     for (const remote of remoteOrders) {
       try {
@@ -3979,7 +4333,7 @@ async function pull_order(req, res, process) {
 
   try {
     const stats = createPullOrderStats();
-    const importCtx = { companyId, process, stats, req };
+    const importCtx = { companyId, process, stats, req, client };
 
     if (posOrder) {
       const remoteId = resolveRemoteOrderIdFromPosOrder(posOrder, "daraz");
@@ -4573,6 +4927,8 @@ module.exports = {
   resolveDarazExactStatus,
   darazInvoiceNumber,
   darazSellerNote,
+  darazOrderLineReferenceId,
+  resolveMissingDarazOrderLineProduct,
   decodeDarazDocument,
   buildDarazPickListHtml,
   getDarazOrderDocument,

@@ -10,7 +10,7 @@ test("Shopify order line matching does not fall back to SKU", () => {
   );
   assert.match(
     helpers,
-    /if \(sku && storeKey !== "shopify"\)/,
+    /if \(sku && storeKey !== "shopify" && storeKey !== "daraz"\)/,
   );
   assert.doesNotMatch(
     helpers,
