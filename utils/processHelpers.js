@@ -39,7 +39,53 @@ const {
  *   warehouse_qty: number,
  * }>>}
  */
-async function resolveSyncStockTotals(productIds, companyId) {
+async function resolveSyncStockTotals(productIds, companyId, integrationId = null) {
+  const stockMap = await resolveLiveSyncStockTotals(productIds, companyId);
+  const integId = coalesceObjectId(integrationId);
+  if (!integId || !stockMap.size) return stockMap;
+  try {
+    await applyFakeStockOverrides(stockMap, integId, companyId);
+  } catch (error) {
+    console.warn("Failed to apply fake stock for product sync:", error?.message);
+  }
+  return stockMap;
+}
+
+/**
+ * sync_product.fake_stock: push a fixed quantity to this store instead of live
+ * stock. A variation without its own mapping row inherits its parent's setting.
+ */
+async function applyFakeStockOverrides(stockMap, integrationId, companyId) {
+  const ids = [...stockMap.keys()].map((id) => coalesceObjectId(id)).filter(Boolean);
+  const products = await Product.find({ _id: { $in: ids } })
+    .select("_id parent_product_id")
+    .lean();
+  const parentOf = new Map(
+    products
+      .filter((p) => p.parent_product_id)
+      .map((p) => [String(p._id), String(p.parent_product_id)]),
+  );
+  const lookupIds = [...new Set([...ids.map(String), ...parentOf.values()])];
+  const filter = {
+    integration_id: integrationId,
+    product_id: { $in: lookupIds },
+    deletedAt: null,
+  };
+  const scopedCompanyId = coalesceObjectId(companyId);
+  if (scopedCompanyId) filter.company_id = scopedCompanyId;
+  const rows = await SyncProduct.find(filter)
+    .select("product_id fake_stock fake_stock_qty")
+    .lean();
+  const rowByProduct = new Map(rows.map((r) => [String(r.product_id), r]));
+  for (const [id, entry] of stockMap) {
+    const row = rowByProduct.get(id) || rowByProduct.get(parentOf.get(id));
+    if (!row?.fake_stock) continue;
+    const qty = Math.max(0, Number(row.fake_stock_qty) || 0);
+    stockMap.set(id, { ...entry, quantity: qty, source: "fake_stock" });
+  }
+}
+
+async function resolveLiveSyncStockTotals(productIds, companyId) {
   const ids = (Array.isArray(productIds) ? productIds : [])
     .map((id) => coalesceObjectId(id))
     .filter(Boolean);
@@ -139,6 +185,7 @@ function syncStockQuantity(stockMap, productId) {
 const SYNC_QTY_FIELD_LABELS = {
   origin_qty: "Origin Quantity",
   "warehouse_inventory.quantity": "Warehouse Quantity",
+  fake_stock: "Fake Stock",
 };
 
 function syncQtyFieldLabel(source) {

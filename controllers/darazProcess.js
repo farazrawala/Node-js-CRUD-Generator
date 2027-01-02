@@ -4002,7 +4002,11 @@ async function syncDarazSimpleProductToStore({
     }
   }
 
-  const stockMap = await resolveSyncStockTotals([productId], companyId);
+  const stockMap = await resolveSyncStockTotals(
+    [productId],
+    companyId,
+    integration?._id,
+  );
   const stockSyncEnabled = darazStockSyncEnabled(integration);
   const priceSyncEnabled = isIntegrationSyncEnabled(
     integration,
@@ -4153,6 +4157,7 @@ async function syncDarazVariableProductToStore({
   const stockMap = await resolveSyncStockTotals(
     [parentId, ...childIds],
     companyId,
+    integration?._id,
   );
 
   const syncRows = await SyncProduct.find({

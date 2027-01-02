@@ -666,8 +666,8 @@ function resetShopifyInventorySyncFlags() {
 }
 
 /** POS qty for sync push: max(origin_qty, warehouse_inventory.quantity) plus source field. */
-async function resolveShopifyStockTotals(productIds, companyId) {
-  return resolveSyncStockTotals(productIds, companyId);
+async function resolveShopifyStockTotals(productIds, companyId, integrationId) {
+  return resolveSyncStockTotals(productIds, companyId, integrationId);
 }
 
 function shopifyGidNumericId(gid) {
@@ -2403,7 +2403,11 @@ async function syncShopifyVariableProductToStore(
     integration,
     "sync_product_stock",
   );
-  const childStockTotals = await resolveShopifyStockTotals(childIds, companyId);
+  const childStockTotals = await resolveShopifyStockTotals(
+    childIds,
+    companyId,
+    integration?._id,
+  );
 
   const syncRows = await SyncProduct.find({
     integration_id: integrationId,
@@ -3078,6 +3082,7 @@ async function sync_product(req, res, process) {
               stockTotals = await resolveShopifyStockTotals(
                 [productId],
                 companyId,
+                integration?._id,
               );
               const locationId = await resolveShopifyVariantLocation(
                 client,

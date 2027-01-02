@@ -95,8 +95,8 @@ const {
 } = require("../utils/integrationProductSync");
 
 /** POS qty for sync push: max(origin_qty, warehouse_inventory.quantity) plus source field. */
-async function resolveProductStockTotals(productIds, companyId) {
-  return resolveSyncStockTotals(productIds, companyId);
+async function resolveProductStockTotals(productIds, companyId, integrationId) {
+  return resolveSyncStockTotals(productIds, companyId, integrationId);
 }
 
 async function recordBrandSyncMapping(
@@ -1806,6 +1806,7 @@ async function syncWooSimpleProductToStore(
   const productStockTotals = await resolveProductStockTotals(
     [productId],
     companyId,
+    integration?._id,
   );
   const stockQuantity = syncStockQuantity(productStockTotals, productId);
   const qtyFieldRemark = formatSyncStockFieldRemark(
@@ -2233,7 +2234,11 @@ async function syncWooVariableProductToStore(
     positionNames,
   );
 
-  const childStockTotals = await resolveProductStockTotals(childIds, companyId);
+  const childStockTotals = await resolveProductStockTotals(
+    childIds,
+    companyId,
+    integration?._id,
+  );
 
   const syncRows = await SyncProduct.find({
     integration_id: integrationId,

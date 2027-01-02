@@ -22,6 +22,19 @@ const modelSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // When on, stock pushes to this store always send fake_stock_qty instead
+    // of the live POS on-hand quantity.
+    fake_stock: {
+      type: Boolean,
+      default: false,
+      field_name: "Fake Stock",
+    },
+    fake_stock_qty: {
+      type: Number,
+      default: 0,
+      min: 0,
+      field_name: "Fake Stock Quantity",
+    },
 
     product_type: {
       type: String,
