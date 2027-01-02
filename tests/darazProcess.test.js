@@ -4,6 +4,10 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 
+const fs = require("fs");
+const path = require("path");
+const { resolveUploadFileOnDisk } = require("../utils/integrationProductSync");
+
 const {
   flattenDarazCategoryTree,
   findDarazLeafForName,
@@ -327,6 +331,26 @@ describe("darazProcess create payload", () => {
       await downloadPublicDarazImage("http://localhost:8000/uploads/products/a.jpg"),
       null,
     );
+  });
+
+  it("finds a saved upload from its public product image URL", () => {
+    const relative = "uploads/products/daraz-disk-check/sample.jpg";
+    const abs = path.join(__dirname, "..", ...relative.split("/"));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    try {
+      assert.equal(
+        resolveUploadFileOnDisk(
+          "https://pos-admin.ordershub.pk/uploads/products/daraz-disk-check/sample.jpg?cache=1",
+        ),
+        abs,
+      );
+    } finally {
+      fs.rmSync(path.join(__dirname, "..", "uploads", "products", "daraz-disk-check"), {
+        recursive: true,
+        force: true,
+      });
+    }
   });
 
   it("collects full product images and skips thumbnail paths", () => {

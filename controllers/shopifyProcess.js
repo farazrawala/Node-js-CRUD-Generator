@@ -109,6 +109,7 @@ const {
   formatShopifyFulfillmentScopeError,
   resolveShopifyClientCredentials,
   refreshShopifyAccessToken,
+  normalizeShopifyDomain,
 } = require("../utils/shopifyTokenRefresh");
 const {
   pairPosLinesToRemoteLines,
@@ -125,21 +126,16 @@ function toPlainIntegration(integration) {
 function buildShopifyClient(integration, { requireToken = true } = {}) {
   const rawUrl =
     typeof integration.url === "string" ? integration.url.trim() : "";
-  let shopDomain = rawUrl.replace(/^https?:\/\//i, "").replace(/\/$/, "");
-
-  if (!shopDomain) {
+  if (!rawUrl) {
     return { error: "Shopify store URL is missing from the integration." };
   }
 
-  if (!/\.myshopify\.com$/i.test(shopDomain)) {
-    if (/^[a-z0-9][a-z0-9-]*$/i.test(shopDomain)) {
-      shopDomain = `${shopDomain}.myshopify.com`;
-    } else {
-      return {
-        error:
-          "Invalid Shopify store URL. Provide the myshopify.com domain or the shop name.",
-      };
-    }
+  const shopDomain = normalizeShopifyDomain(rawUrl);
+  if (!shopDomain || !/\.myshopify\.com$/i.test(shopDomain)) {
+    return {
+      error:
+        "Invalid Shopify store URL. Provide the myshopify.com domain or the shop name.",
+    };
   }
 
   const resolved = resolveShopifyClientCredentials(integration);

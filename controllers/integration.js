@@ -2156,17 +2156,14 @@ function buildVariantDescription(baseDescription, attributes = []) {
       }
 
       if (storeType === "shopify") {
-        let shopDomain = String(store.url || "")
-          .trim()
-          .replace(/^https?:\/\//i, "")
-          .replace(/\/$/, "");
-        if (/^[a-z0-9][a-z0-9-]*$/i.test(shopDomain)) {
-          shopDomain = `${shopDomain}.myshopify.com`;
-        }
+        const {
+          normalizeShopifyDomain,
+        } = require("../utils/shopifyTokenRefresh");
+        const shopDomain = normalizeShopifyDomain(store.url);
         if (!shopDomain || !/\.myshopify\.com$/i.test(shopDomain)) {
           return res.status(400).json({
             success: false,
-            message: "Invalid Shopify shop domain on integration",
+            message: `Invalid Shopify shop domain on integration (url: "${store.url || ""}"). Use the myshopify.com domain or shop handle.`,
           });
         }
         if (!store.token) {

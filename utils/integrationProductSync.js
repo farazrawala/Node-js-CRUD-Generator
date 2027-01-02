@@ -96,30 +96,54 @@ function collectPosProductImagePaths(product) {
   return paths;
 }
 
-function resolveUploadFileOnDisk(assetPath) {
+function uploadRelativePath(assetPath) {
   const raw = String(assetPath || "")
     .trim()
-    .replace(/\\/g, "/");
-  if (!raw) return null;
+    .replace(/\\/g, "/")
+    .split("?")[0]
+    .split("#")[0];
+  if (!raw) return "";
 
   let relative = raw;
   if (/^https?:\/\//i.test(raw)) {
     const marker = raw.toLowerCase().indexOf("/uploads/");
-    if (marker < 0) return null;
+    if (marker < 0) return "";
     relative = raw.slice(marker + 1);
   } else {
     relative = raw.replace(/^\/+/, "");
   }
 
   if (!relative.startsWith("uploads/") || relative.includes("..")) {
-    return null;
+    return "";
   }
+  return relative;
+}
 
-  const abs = path.join(__dirname, "..", ...relative.split("/"));
-  try {
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) return abs;
-  } catch {
-    return null;
+function uploadDiskRoots() {
+  const roots = [path.join(__dirname, ".."), process.cwd()];
+  const configured = String(process.env.UPLOADS_DIR || "").trim();
+  if (configured) {
+    const resolved = path.resolve(configured);
+    roots.push(
+      path.basename(resolved).toLowerCase() === "uploads"
+        ? path.dirname(resolved)
+        : resolved,
+    );
+  }
+  return [...new Set(roots.map((root) => path.resolve(root)))];
+}
+
+function resolveUploadFileOnDisk(assetPath) {
+  const relative = uploadRelativePath(assetPath);
+  if (!relative) return null;
+
+  for (const root of uploadDiskRoots()) {
+    const abs = path.join(root, ...relative.split("/"));
+    try {
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) return abs;
+    } catch {
+      // Try the next uploads root.
+    }
   }
   return null;
 }
@@ -739,6 +763,7 @@ module.exports = {
   resolvePosProductSku,
   resolvePublicAssetUrl,
   resolveUploadFileOnDisk,
+  uploadRelativePath,
   resolveSyncProductPrice,
   buildWooCommerceProductSyncPayload,
   buildWooCommerceVariationSyncPayload,

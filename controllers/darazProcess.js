@@ -84,6 +84,7 @@ const {
   isIntegrationSyncEnabled,
   resolvePublicAssetUrl,
   resolveUploadFileOnDisk,
+  uploadRelativePath,
 } = require("../utils/integrationProductSync");
 const {
   trimCredential,
@@ -473,20 +474,76 @@ async function prepareDarazImageUpload(source) {
   return { buffer, filename };
 }
 
+function looksLikeImageBytes(bytes) {
+  if (!bytes || bytes.length < 4) return false;
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return true;
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return true;
+  }
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return true;
+  return (
+    bytes.length >= 12 &&
+    bytes.toString("ascii", 0, 4) === "RIFF" &&
+    bytes.toString("ascii", 8, 12) === "WEBP"
+  );
+}
+
+function localDarazImageUrls(asset) {
+  const relative = uploadRelativePath(asset);
+  if (!relative) return [];
+  const port = String(process.env.PORT || "8000").trim() || "8000";
+  return [
+    `http://127.0.0.1:${port}/${relative}`,
+    `http://127.0.0.1/${relative}`,
+  ];
+}
+
+async function downloadDarazImageCandidate(url) {
+  const source = String(url || "").trim();
+  if (!/^https?:\/\//i.test(source)) return null;
+  const response = await fetch(source, {
+    headers: { Accept: "image/*,*/*", "User-Agent": "Mozilla/5.0" },
+    redirect: "follow",
+    signal: AbortSignal.timeout(15000),
+  });
+  const type = String(response.headers.get("content-type") || "");
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (!response.ok || !bytes.length) {
+    console.warn(
+      `Daraz image download failed for ${source}: HTTP ${response.status} ${type || "no content-type"}`,
+    );
+    return null;
+  }
+  if (!looksLikeImageBytes(bytes) && type && !/^image\//i.test(type)) {
+    console.warn(
+      `Daraz image download failed for ${source}: HTTP ${response.status} ${type}`,
+    );
+    return null;
+  }
+  return prepareDarazImageUpload(bytes);
+}
+
 async function downloadPublicDarazImage(url) {
   const source = String(url || "").trim();
   if (!/^https?:\/\//i.test(source) || isUnreachableDarazSourceUrl(source)) {
     return null;
   }
-  const response = await fetch(source, {
-    headers: { Accept: "image/*", "User-Agent": "Mozilla/5.0" },
-  });
-  if (!response.ok) return null;
-  const type = String(response.headers.get("content-type") || "");
-  if (type && !/^image\//i.test(type)) return null;
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (!bytes.length) return null;
-  return prepareDarazImageUpload(bytes);
+  const candidates = [source, ...localDarazImageUrls(source)];
+  const seen = new Set();
+  for (const candidate of candidates) {
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    try {
+      const prepared = await downloadDarazImageCandidate(candidate);
+      if (prepared) return prepared;
+    } catch (err) {
+      console.warn(
+        `Daraz image download failed for ${candidate}:`,
+        err?.message || err,
+      );
+    }
+  }
+  return null;
 }
 
 async function buildDarazPlaceholderImageBuffer() {
@@ -522,7 +579,12 @@ async function uploadLocalDarazImage(client, asset) {
   const prepared = abs
     ? await prepareDarazImageUpload(abs)
     : await downloadPublicDarazImage(asset);
-  if (!prepared) return "";
+  if (!prepared) {
+    console.warn(
+      `Daraz image bytes unavailable for ${asset}${abs ? "" : " (file not found on disk)"}`,
+    );
+    return "";
+  }
   const data = await callDarazImageUpload({
     appKey: client.appKey,
     appSecret: client.appSecret,
@@ -559,6 +621,7 @@ async function migrateDarazImages(client, urls) {
         migrated.push(uploaded);
         continue;
       }
+      console.warn(`Daraz image/upload returned no URL for ${url}`);
     } catch (err) {
       console.warn(`Daraz image/upload failed for ${url}:`, err?.message || err);
     }
@@ -601,7 +664,7 @@ async function resolveDarazCreateImages(client, product, companyId, options = {}
     if (images.length) return images;
     if (urls.length) {
       const err = new Error(
-        "Daraz did not accept the product images. Check that each product image is a public file, then sync again.",
+        "Daraz did not accept the product images. The image files could not be uploaded to Daraz.",
       );
       err.statusCode = 400;
       throw err;
@@ -1863,7 +1926,7 @@ async function applyDarazProductAttributeUpdate({
       .some((row) => collectDarazImageUrls(row).length);
     if (hadSource && !images.length) {
       const err = new Error(
-        "Daraz did not accept the product images. Check that each variation image is a public file, then sync again.",
+        "Daraz did not accept the product images. The image files could not be uploaded to Daraz.",
       );
       err.statusCode = 400;
       throw err;
@@ -2035,7 +2098,7 @@ async function createDarazListing({
       isIntegrationSyncEnabled(integration, "sync_product_image")
     ) {
       const err = new Error(
-        "Daraz did not accept the product images. Check that each product image is a public file, then sync again.",
+        "Daraz did not accept the product images. The image files could not be uploaded to Daraz.",
       );
       err.statusCode = 400;
       throw err;
