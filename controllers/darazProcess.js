@@ -8,6 +8,7 @@ const {
   syncFetchProductImages,
 } = require("../utils/fetchProductImages");
 const { resolveFetchProductBarcode } = require("../utils/fetchProductBarcode");
+const { isThumbnailPath } = require("../utils/productImageThumbnail");
 const Category = require("../models/category");
 const Brand = require("../models/brands");
 const Product = require("../models/product");
@@ -391,12 +392,18 @@ function collectDarazImageUrls(product) {
   const seen = new Set();
   const add = (value) => {
     const trimmed = darazImageAssetPath(value);
-    if (!trimmed || trimmed === "[object Object]" || seen.has(trimmed)) return;
+    if (
+      !trimmed ||
+      trimmed === "[object Object]" ||
+      isThumbnailPath(trimmed) ||
+      seen.has(trimmed)
+    ) {
+      return;
+    }
     seen.add(trimmed);
     paths.push(trimmed);
   };
   add(product?.product_image);
-  add(product?.product_image_thumbnail_url);
   add(product?.image);
   if (Array.isArray(product?.multi_images)) {
     product.multi_images.forEach(add);
@@ -517,7 +524,8 @@ function darazChartCandidates(chartSource) {
 
 async function migrateDarazImages(client, urls) {
   const migrated = [];
-  for (const url of urls.slice(0, 8)) {
+  for (const url of urls) {
+    if (migrated.length >= 8) break;
     if (isDarazHostedImage(url)) {
       migrated.push(url);
       continue;
@@ -562,13 +570,20 @@ async function migrateDarazImages(client, urls) {
 
 async function resolveDarazCreateImages(client, product, companyId, options = {}) {
   const imageSyncEnabled = options.imageSyncEnabled !== false;
+  const urls = [
+    ...collectDarazImageUrls(product),
+    ...(options.extraProducts || []).flatMap((row) => collectDarazImageUrls(row)),
+  ];
   if (imageSyncEnabled) {
-    const urls = [
-      ...collectDarazImageUrls(product),
-      ...(options.extraProducts || []).flatMap((row) => collectDarazImageUrls(row)),
-    ];
     const images = await migrateDarazImages(client, urls);
     if (images.length) return images;
+    if (urls.length) {
+      const err = new Error(
+        "Daraz did not accept the product images. Check that each product image is a public file, then sync again.",
+      );
+      err.statusCode = 400;
+      throw err;
+    }
   }
   const placeholder = await uploadDarazPlaceholderImage(client);
   return placeholder ? [placeholder] : [];
@@ -1807,13 +1822,17 @@ async function applyDarazProductAttributeUpdate({
 
   let images = [];
   if (imageOn) {
-    images = await migrateDarazImages(client, collectDarazImageUrls(product));
-    for (const sku of Array.isArray(skus) ? skus : []) {
+    const skuRows = Array.isArray(skus) ? skus : [];
+    images = await migrateDarazImages(client, [
+      ...collectDarazImageUrls(product),
+      ...skuRows.flatMap((sku) => collectDarazImageUrls(sku.imageProduct)),
+    ]);
+    for (const sku of skuRows) {
       if (!sku.imageProduct) continue;
       sku.images = await darazHostedImagesForProduct(client, sku.imageProduct);
     }
     if (!images.length) {
-      images = [...new Set((Array.isArray(skus) ? skus : []).flatMap((sku) => sku.images || []))];
+      images = [...new Set(skuRows.flatMap((sku) => sku.images || []))];
     }
     const hadSource = [product, ...(Array.isArray(skus) ? skus.map((sku) => sku.imageProduct) : [])]
       .filter(Boolean)
@@ -1889,6 +1908,13 @@ async function applyDarazProductAttributeUpdate({
         "[daraz] /product/update failed; continuing without attribute update:",
         xmlErr?.message || xmlErr,
       );
+      if (imageOn && images.length) {
+        const err = new Error(
+          "Daraz did not accept the product images. Check that each product image is a public file, then sync again.",
+        );
+        err.statusCode = 400;
+        throw err;
+      }
       return false;
     }
   }
@@ -1973,9 +1999,23 @@ async function createDarazListing({
       images = [...new Set((skus || []).flatMap((sku) => sku.images || []))];
     }
   } catch (err) {
+    if (err?.statusCode === 400) throw err;
     console.warn("Daraz image migrate failed:", err?.message || err);
   }
   if (!images.length) {
+    const hadSource = [product, ...(skus || []).map((sku) => sku.imageProduct)]
+      .filter(Boolean)
+      .some((row) => collectDarazImageUrls(row).length);
+    if (
+      hadSource &&
+      isIntegrationSyncEnabled(integration, "sync_product_image")
+    ) {
+      const err = new Error(
+        "Daraz did not accept the product images. Check that each product image is a public file, then sync again.",
+      );
+      err.statusCode = 400;
+      throw err;
+    }
     console.warn(
       `Daraz create: no product image for "${product?.product_name || skus[0]?.sellerSku}"; continuing without one.`,
     );
@@ -5227,6 +5267,7 @@ module.exports = {
   buildDarazAttributeXml,
   parsePosVariationParts,
   migrateDarazImages,
+  collectDarazImageUrls,
   darazChartCandidates,
   createDarazListing,
   buildDarazProductUpdateXml,

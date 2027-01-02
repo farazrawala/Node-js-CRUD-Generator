@@ -16,6 +16,7 @@ const {
   buildDarazAttributeXml,
   parsePosVariationParts,
   migrateDarazImages,
+  collectDarazImageUrls,
   darazChartCandidates,
   createDarazListing,
   buildDarazProductUpdateXml,
@@ -303,6 +304,39 @@ describe("darazProcess create payload", () => {
         "http://localhost:8000/uploads/products/chart.jpg",
       ),
       ["http://localhost:8000/uploads/products/chart.jpg"],
+    );
+  });
+
+  it("keeps looking for a hostable image after earlier URLs fail", async () => {
+    const hosted = await migrateDarazImages(
+      { call: async () => ({}) },
+      [
+        ...Array.from(
+          { length: 8 },
+          (_, index) => `http://localhost:8000/uploads/missing-${index}.jpg`,
+        ),
+        "https://pk-live.slatic.net/original/keep.jpg",
+      ],
+    );
+    assert.deepEqual(hosted, ["https://pk-live.slatic.net/original/keep.jpg"]);
+  });
+
+  it("collects full product images and skips thumbnail paths", () => {
+    assert.deepEqual(
+      collectDarazImageUrls({
+        product_image: "uploads/products/main.jpg",
+        product_image_thumbnail_url: "uploads/products/main_thumb.jpg",
+        multi_images: [
+          "uploads/products/gallery.jpg",
+          "uploads/products/gallery_thumb.jpg",
+        ],
+      }),
+      [
+        "uploads/products/main.jpg",
+        "http://localhost:8000/uploads/products/main.jpg",
+        "uploads/products/gallery.jpg",
+        "http://localhost:8000/uploads/products/gallery.jpg",
+      ],
     );
   });
 
